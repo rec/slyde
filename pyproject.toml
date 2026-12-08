@@ -1,0 +1,34 @@
+[project]
+name = "slyde"
+version = "0.1.0"
+description = "Desktop player for uFor slideshow scores"
+requires-python = ">=3.13"
+dependencies = [
+    "pydantic>=2.13",
+    "pyside6-essentials",
+    "reccy>=0.2.0",
+    "tyro",
+    "ufor",
+]
+
+[project.scripts]
+slyde = "slyde.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest", "ruff", "ty"]
+
+[tool.uv.sources]
+ufor = { git = "ssh://git@github.com/rec/ufor.git", rev = "5323202a889d122f47452f73ef35ed433065d13a" }
+
+[tool.ruff]
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I"]
+
+[tool.ruff.format]
+quote-style = "single"

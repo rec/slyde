@@ -1,0 +1,235 @@
+from hashlib import sha256
+from json import dumps, loads
+from pathlib import Path
+from shutil import which
+from subprocess import run
+from threading import Event
+from time import monotonic
+
+import pytest
+from PySide6.QtCore import QRectF
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+from ufor.slideshow import Fit
+from ufor.slideshow_playback import StillAction
+
+from slyde.assets import read_show
+from slyde.media import image_target, prepare_show
+from slyde.player import Player, State
+from slyde.window import Window
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.nanoseconds = 0
+
+    def __call__(self) -> int:
+        return self.nanoseconds
+
+
+@pytest.fixture
+def show(tmp_path: Path) -> Path:
+    image = QImage(4, 2, QImage.Format.Format_RGB32)
+    image.fill(QColor('red'))
+    for y in range(2):
+        image.setPixelColor(2, y, QColor('blue'))
+        image.setPixelColor(3, y, QColor('blue'))
+    photo = tmp_path / 'photo.png'
+    assert image.save(str(photo))
+    data = photo.read_bytes()
+    score = {
+        'format': 'recs',
+        'version': 4,
+        'kind': 'slideshow',
+        'name': 'demo',
+        'title': 'Demo',
+        'timebase': {'name': 'show', 'rate': {'numerator': 10}},
+        'body': {
+            'assets': [
+                {
+                    'name': 'photo',
+                    'encoding': 'png',
+                    'location': {'kind': 'relative_file', 'path': 'photo.png'},
+                    'content': {
+                        'byte_length': len(data),
+                        'sha256': sha256(data).hexdigest(),
+                    },
+                }
+            ],
+            'items': [
+                {
+                    'name': 'one',
+                    'asset': 'photo',
+                    'duration': 2,
+                    'alt': 'First',
+                    'crop': {'x': 0.5, 'y': 0, 'width': 0.5, 'height': 1},
+                    'rotation': 90,
+                },
+                {
+                    'name': 'two',
+                    'asset': 'photo',
+                    'duration': 2,
+                    'alt': 'Second',
+                    'advance': 'manual',
+                },
+                {'name': 'three', 'asset': 'photo', 'duration': 2, 'alt': 'Third'},
+            ],
+        },
+    }
+    path = tmp_path / 'show.json'
+    path.write_text(dumps(score))
+    return path
+
+
+def test_ready_profiles_verify_images_crop_and_bound_lookahead(show: Path) -> None:
+    _, images = prepare_show(show, Event())
+    assert list(images) == ['one', 'two']
+    first = images['one']
+    assert (first.width(), first.height()) == (2, 2)
+    assert first.pixelColor(0, 0) == QColor('blue')
+    second = images['two']
+    view = QRectF(0, 0, 100, 100)
+    assert image_target(second, view, Fit.contain) == QRectF(0, 25, 100, 50)
+    assert image_target(second, view, Fit.cover) == QRectF(-50, 0, 200, 100)
+    assert image_target(second, view, Fit.stretch) == view
+
+
+def test_changed_asset_never_reaches_the_decoder(show: Path) -> None:
+    photo = show.with_name('photo.png')
+    data = photo.read_bytes()
+    photo.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    with pytest.raises(
+        ValueError, match=rf'one \(asset photo\).*{sha256(data).hexdigest()}'
+    ):
+        prepare_show(show, Event())
+
+
+def test_exif_orientation_is_applied_before_crop(show: Path) -> None:
+    photo = show.with_name('oriented.jpg')
+    source = QImage(str(show.with_name('photo.png'))).scaled(32, 16)
+    assert source.save(str(photo), 'JPEG', 100)
+    data = photo.read_bytes()
+    # EXIF orientation 6 rotates the stored landscape image clockwise.
+    exif = bytes.fromhex(
+        'ffe1002245786966000049492a0008000000010012010300010000000600000000000000'
+    )
+    data = data[:2] + exif + data[2:]
+    photo.write_bytes(data)
+    document = loads(show.read_text())
+    asset = document['body']['assets'][0]
+    asset['location']['path'] = photo.name
+    asset['encoding'] = 'jpeg'
+    asset['content'] = {'byte_length': len(data), 'sha256': sha256(data).hexdigest()}
+    item = document['body']['items'][0]
+    item['crop'] = {'x': 0, 'y': 0, 'width': 1, 'height': 0.5}
+    item['rotation'] = 0
+    show.write_text(dumps(document))
+    _, images = prepare_show(show, Event())
+    upright_crop = images['one']
+    assert (upright_crop.width(), upright_crop.height()) == (16, 16)
+    assert upright_crop.pixelColor(8, 8).red() > 200
+
+
+def test_installed_check_command_validates_a_package(show: Path) -> None:
+    executable = which('slyde')
+    assert executable is not None
+    result = run(
+        [executable, 'check', str(show)], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert '3 still images verified' in result.stdout
+    show.with_name('photo.png').unlink()
+    result = run(
+        [executable, 'check', str(show)], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 1
+    assert 'one (asset photo)' in result.stderr
+
+
+def test_window_prepares_without_output_until_play(
+    show: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication([])
+    window = Window()
+    try:
+        window.show()
+        window.load(show)
+        deadline = monotonic() + 10
+        while window.preparing and monotonic() < deadline:
+            QTest.qWait(20)
+        assert window.player is not None, window.status.text()
+        assert window.surface.image is None
+        actions = {a.text(): a for a in window.menuBar().actions()[0].menu().actions()}
+        actions['Play'].trigger()
+        assert window.surface.grab().toImage().pixelColor(
+            window.surface.width() // 2, window.surface.height() // 2
+        ) == QColor('blue')
+        actions['Next'].trigger()
+        assert window.surface.accessibleName() == 'Second'
+        actions['Blackout'].trigger()
+        assert window.surface.grab().toImage().pixelColor(0, 0) == QColor('black')
+        actions['Stop'].trigger()
+        assert window.player.state == State.ready
+        assert window.surface.image is None
+    finally:
+        window.close()
+        app.shutdown()
+
+
+def test_failed_asset_preflight_includes_the_affected_slide(show: Path) -> None:
+    show.with_name('photo.png').unlink()
+    with pytest.raises(ValueError, match=r'one \(asset photo\)'):
+        prepare_show(show, Event())
+
+
+def test_late_wake_keeps_uFor_deadline_and_manual_item_waits(show: Path) -> None:
+    clock = Clock()
+    player = Player(read_show(show), clock)
+    player.play()
+    assert player.delay_ms() == 300
+    clock.nanoseconds = 900_000_000
+    player.wake()
+    assert player.playback is not None
+    assert player.playback.item == 'two'
+    assert player.playback.run.events[-1].tick == 2
+    assert player.delay_ms() is None
+    player.move(StillAction.next)
+    assert player.playback is not None
+    assert player.playback.deadline == 11
+
+
+def test_next_takes_priority_over_automatic_advance_at_the_same_tick(
+    show: Path,
+) -> None:
+    clock = Clock()
+    player = Player(read_show(show), clock)
+    player.play()
+    clock.nanoseconds = 200_000_000
+    player.wake()
+    player.move(StillAction.next)
+    assert player.playback is not None
+    assert player.playback.item == 'two'
+    assert player.playback.run.events[-2].detail == 'next'
+
+
+def test_pause_freezes_clock_and_hold_preserves_the_remaining_duration(
+    show: Path,
+) -> None:
+    clock = Clock()
+    player = Player(read_show(show), clock)
+    player.play()
+    clock.nanoseconds = 100_000_000
+    player.toggle_pause()
+    clock.nanoseconds = 1_000_000_000
+    assert player.state == State.paused
+    assert player.tick == 1
+    player.move(StillAction.hold)
+    player.toggle_pause()
+    assert player.delay_ms() is None
+    clock.nanoseconds = 1_400_000_000
+    player.move(StillAction.hold)
+    assert player.playback is not None
+    assert player.playback.deadline == 6

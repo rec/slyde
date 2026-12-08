@@ -1,0 +1,61 @@
+"""Open sealed assets from one local slideshow package."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from reccy.runtime.assets import (
+    AssetStore,
+    MediaKind,
+    ObjectIdentity,
+    SourceKind,
+    source_fingerprint,
+)
+from reccy.runtime.file_assets import open_file_asset
+from ufor.assets import Asset, RelativeFileLocation
+from ufor.codec import parse_score
+from ufor.slideshow import SlideshowScore
+from ufor.slideshow_playback import evaluate_still_run
+
+MAX_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_SCORE_BYTES = 16 * 1024 * 1024
+
+
+def read_show(path: Path) -> SlideshowScore:
+    with path.open('rb') as stream:
+        data = stream.read(MAX_SCORE_BYTES + 1)
+    if len(data) > MAX_SCORE_BYTES:
+        raise ValueError('Slideshow score exceeds 16 MiB')
+    suffix = path.suffix.lower()
+    if suffix not in ('.json', '.toml'):
+        raise ValueError('Choose a JSON or TOML slideshow score')
+    score = parse_score(data.decode('utf-8'), 'json' if suffix == '.json' else 'toml')
+    if not isinstance(score, SlideshowScore):
+        raise ValueError('Expected a uFor slideshow score')
+    evaluate_still_run(score.body, [], 0)
+    return score
+
+
+def read_image_bytes(root: Path, asset: Asset) -> bytes:
+    if not isinstance(asset.location, RelativeFileLocation):
+        raise ValueError('Still playback requires a relative-file asset')
+    content = asset.content
+    if content is None or content.sha256 is None or content.byte_length is None:
+        raise ValueError('Image needs a sealed SHA-256 and byte length')
+    expected = ObjectIdentity(sha256=content.sha256, length=content.byte_length)
+    source_key = source_fingerprint(
+        asset.location.model_dump(mode='json'), {'root': str(root)}, expected, {}
+    )
+    with TemporaryDirectory(prefix='slyde-asset-') as directory:
+        store = AssetStore(Path(directory), credential_scope='local-package')
+        with open_file_asset(
+            store,
+            root,
+            asset.location.path,
+            expected,
+            source_key=source_key,
+            source_kind=SourceKind.local_file,
+            trusted_immutable=False,
+            maximum_bytes=MAX_IMAGE_BYTES,
+            media_kind=MediaKind.image,
+        ) as file:
+            return file.read(MAX_IMAGE_BYTES + 1)

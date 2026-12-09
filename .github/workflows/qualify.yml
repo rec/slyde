@@ -1,0 +1,49 @@
+name: Qualify slyde bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          python-version: '3.13'
+      - name: Fetch public dependencies without SSH keys
+        run: git config --global url.https://github.com/.insteadOf ssh://git@github.com/
+      - name: Install Linux GUI libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+      - name: Set up the MSVC tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $install = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$install) { throw 'MSVC installation not found' }
+          Import-Module "$install\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=x64'
+          (Get-Command dumpbin).Source | Split-Path | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Install locked dependencies
+        run: uv sync --frozen --no-editable --group bundle
+      - name: Run source tests
+        run: uv run --no-sync pytest -q
+      - name: Probe the installed backend
+        run: uv run --no-sync slyde probe test/fixtures/probe.png test/fixtures/probe.mp4 test/fixtures/probe.wav
+      - name: Build the standalone bundle
+        run: uv run --no-sync python scripts/build_bundle.py
+      - name: Probe the bundled backend
+        run: uv run --no-sync python scripts/probe_bundle.py

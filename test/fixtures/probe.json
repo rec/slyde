@@ -1,0 +1,20 @@
+{
+  "format": "recs",
+  "version": 4,
+  "kind": "slideshow",
+  "name": "probe",
+  "title": "Media probe",
+  "timebase": {"name": "show", "rate": {"numerator": 1000}},
+  "body": {
+    "assets": [{
+      "name": "red",
+      "encoding": "png",
+      "location": {"kind": "relative_file", "path": "probe.png"},
+      "content": {
+        "byte_length": 260,
+        "sha256": "6a9a63a4f4e01b9eee1b64c406e4403f033a14b41cb55bfcd8863bdc6067bb74"
+      }
+    }],
+    "items": [{"name": "red", "asset": "red", "duration": 1000, "alt": "Red rectangle"}]
+  }
+}

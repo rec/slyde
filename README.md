@@ -44,3 +44,17 @@ uv run --no-sync pytest -q
 uv run --no-sync ruff check slyde test
 uv run --no-sync ty check slyde
 ```
+
+### Qualify a standalone build
+
+```sh
+uv sync --frozen --no-editable --group bundle
+uv run --no-sync python scripts/build_bundle.py
+uv run --no-sync python scripts/probe_bundle.py
+```
+
+The probe renders a PNG offscreen, seeks two concurrent H.264 decoders to
+different positions, and observes at least one second of decoded 48 kHz PCM
+audio. The standalone check launches from a temporary directory with system
+paths. Physical displays, speakers, and playback synchronization need separate
+qualification. [Qt deployment](https://doc.qt.io/qtforpython-6/deployment/deployment-pyside6-deploy.html)

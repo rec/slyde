@@ -20,10 +20,21 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
+bundle = [
+    "nuitka==4.1.1",
+    "patchelf>=0.19.3.0 ; sys_platform == 'linux'",
+]
 dev = ["pytest", "ruff", "ty"]
 
 [tool.uv.sources]
 ufor = { git = "ssh://git@github.com/rec/ufor.git", rev = "5323202a889d122f47452f73ef35ed433065d13a" }
+
+[tool.pyside6.deploy]
+title = "slyde"
+input_file = "slyde_app.py"
+exec_directory = "dist"
+mode = "standalone"
+extra_args = "--noinclude-qt-translations --jobs=2"
 
 [tool.ruff]
 target-version = "py313"

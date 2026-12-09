@@ -4,3 +4,6 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
+/pysidedeploy.spec
+/deployment/
+/nuitka-crash-report.xml

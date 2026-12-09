@@ -65,6 +65,16 @@ class Player:
             return None
         if tick is None:
             return None
+        return self._position_us(tick, playback)
+
+    @property
+    def score_time_us(self) -> Fraction | None:
+        playback = self.playback
+        if playback is None or playback.score_tick is None:
+            return None
+        return self._position_us(playback.score_tick, playback)
+
+    def _position_us(self, tick: int, playback: SlideshowPlayback) -> Fraction:
         elapsed = Fraction(tick)
         if not playback.held and not playback.waiting:
             elapsed += max(0, self._exact_tick() - self._through)

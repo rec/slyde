@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from threading import Event
 
@@ -24,6 +25,7 @@ from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QDragEnterEvent,
     QDropEvent,
     QFileOpenEvent,
@@ -68,6 +70,7 @@ class Surface(QWidget):
         self.fit = Fit.contain
         self.blackout = False
         self.transition: tuple[QImage, Fit, str, float] | None = None
+        self.caption = ''
 
     def paintEvent(self, event: QPaintEvent) -> None:
         with QPainter(self) as painter:
@@ -75,38 +78,58 @@ class Surface(QWidget):
             if self.blackout:
                 return
             viewport = QRectF(self.rect())
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            if self.transition is None:
-                if self.image is not None:
-                    painter.drawImage(
-                        image_target(self.image, viewport, self.fit), self.image
-                    )
-                return
-            outgoing, fit, effect, progress = self.transition
-            painter.drawImage(image_target(outgoing, viewport, fit), outgoing)
-            if self.image is None or progress <= 0:
-                return
-            if effect == 'wipe':
-                viewport_clip = QRectF(
-                    0, 0, viewport.width() * progress, viewport.height()
-                )
-                painter.setClipRect(viewport_clip)
-                painter.fillRect(viewport, Qt.GlobalColor.black)
+            painter.save()
+            self._paint_visual(painter, viewport)
+            painter.restore()
+            if self.caption:
+                self._paint_caption(painter, viewport)
+
+    def _paint_visual(self, painter: QPainter, viewport: QRectF) -> None:
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self.transition is None:
+            if self.image is not None:
                 painter.drawImage(
                     image_target(self.image, viewport, self.fit), self.image
                 )
-            else:
-                ratio = self.devicePixelRatioF()
-                layer = QImage(self.size() * ratio, QImage.Format.Format_RGB32)
-                layer.setDevicePixelRatio(ratio)
-                layer.fill(Qt.GlobalColor.black)
-                with QPainter(layer) as fill:
-                    fill.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                    fill.drawImage(
-                        image_target(self.image, viewport, self.fit), self.image
-                    )
-                painter.setOpacity(progress)
-                painter.drawImage(0, 0, layer)
+            return
+        outgoing, fit, effect, progress = self.transition
+        painter.drawImage(image_target(outgoing, viewport, fit), outgoing)
+        if self.image is None or progress <= 0:
+            return
+        if effect == 'wipe':
+            viewport_clip = QRectF(0, 0, viewport.width() * progress, viewport.height())
+            painter.setClipRect(viewport_clip)
+            painter.fillRect(viewport, Qt.GlobalColor.black)
+            painter.drawImage(image_target(self.image, viewport, self.fit), self.image)
+        else:
+            ratio = self.devicePixelRatioF()
+            layer = QImage(self.size() * ratio, QImage.Format.Format_RGB32)
+            layer.setDevicePixelRatio(ratio)
+            layer.fill(Qt.GlobalColor.black)
+            with QPainter(layer) as fill:
+                fill.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                fill.drawImage(image_target(self.image, viewport, self.fit), self.image)
+            painter.setOpacity(progress)
+            painter.drawImage(0, 0, layer)
+
+    def _paint_caption(self, painter: QPainter, viewport: QRectF) -> None:
+        font = painter.font()
+        font.setPixelSize(max(14, min(64, round(viewport.height() * 0.055))))
+        painter.setFont(font)
+        flags = Qt.AlignmentFlag.AlignHCenter.value | Qt.TextFlag.TextWordWrap.value
+        panel = viewport.adjusted(
+            viewport.width() * 0.08, 0, -viewport.width() * 0.08, 0
+        )
+        extent = painter.boundingRect(panel, flags, self.caption)
+        margin = font.pixelSize() / 4
+        height = min(extent.height(), viewport.height() * 0.8)
+        panel.setTop(viewport.bottom() - height - viewport.height() * 0.07)
+        panel.setHeight(height)
+        painter.fillRect(
+            panel.adjusted(-margin, -margin, margin, margin), QColor(0, 0, 0, 200)
+        )
+        painter.setPen(Qt.GlobalColor.white)
+        painter.drawText(panel, flags, self.caption)
 
 
 class Window(QMainWindow):
@@ -172,6 +195,12 @@ class Window(QMainWindow):
         self._refresh_displays()
         self.displays.activated.connect(self._select_display)
         tools.addWidget(self.displays)
+        self.caption_tracks = QComboBox()
+        self.caption_tracks.setAccessibleName('Caption language')
+        self.caption_tracks.setToolTip('Caption language')
+        self.caption_tracks.activated.connect(self._select_caption)
+        self.caption_tracks.setEnabled(False)
+        tools.addWidget(self.caption_tracks)
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.screenAdded.connect(lambda screen: self._refresh_displays())
@@ -262,6 +291,9 @@ class Window(QMainWindow):
         self.audience.image = None
         self.audience.transition = None
         self.audience.update()
+        self._set_caption('')
+        self.caption_tracks.clear()
+        self.caption_tracks.setEnabled(False)
         self.description.clear()
         self.cue_menu.clear()
         self.cue_menu.setEnabled(False)
@@ -344,6 +376,12 @@ class Window(QMainWindow):
                 score = result.score
                 self.images = result.images.copy()
                 self.player = Player(score)
+                self.caption_tracks.addItem('Captions off')
+                for index, track in enumerate(result.captions):
+                    self.caption_tracks.addItem(track.language, index)
+                self.caption_tracks.setEnabled(bool(result.captions))
+                if result.captions:
+                    self.caption_tracks.setCurrentIndex(1)
                 cues = dict.fromkeys(
                     s.cue for s in score.body.items if s.cue is not None
                 )
@@ -441,6 +479,33 @@ class Window(QMainWindow):
         if self.audience.isVisible():
             self.audience.hide()
             self._fullscreen()
+
+    def _select_caption(self, index: int) -> None:
+        self._refresh()
+
+    def _set_caption(self, caption: str) -> None:
+        self.surface.caption = self.audience.caption = caption
+        self.surface.update()
+        self.audience.update()
+
+    def _sync_caption(self, player: Player) -> int | None:
+        index = self.caption_tracks.currentData()
+        position = player.score_time_us
+        if self.prepared is None or not isinstance(index, int) or position is None:
+            self._set_caption('')
+            return None
+        text, next_boundary = self.prepared.captions[index].at(position)
+        self._set_caption(text)
+        playback = player.playback
+        if (
+            next_boundary is not None
+            and player.state == State.playing
+            and playback is not None
+            and not playback.held
+            and not playback.waiting
+        ):
+            return max(1, ceil((next_boundary - position) / 1000))
+        return None
 
     def _display_removed(self, screen: QScreen) -> None:
         if screen == self.output_screen:
@@ -547,6 +612,7 @@ class Window(QMainWindow):
         self.timer.stop()
         if current is None:
             self._stop_decoders()
+            self._set_caption('')
             self.status.setText(f'{player.score.title} · Finished')
             self.description.clear()
             self.next_surface.image = None
@@ -619,6 +685,9 @@ class Window(QMainWindow):
             ' · '.join(v for v in (slide.alt, slide.description) if v)
         )
         delay = player.delay_ms()
+        caption_delay = self._sync_caption(player)
+        if caption_delay is not None:
+            delay = min(delay, caption_delay) if delay is not None else caption_delay
         if video_running:
             delay = (
                 min(delay, ANIMATION_INTERVAL_MS)

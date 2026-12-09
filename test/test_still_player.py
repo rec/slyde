@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from contextlib import closing
+from fractions import Fraction
 from hashlib import sha256
 from json import dumps, loads
 from pathlib import Path
@@ -217,6 +218,54 @@ def test_installed_check_verifies_video_source_ranges(video_show: Path) -> None:
     assert 'two (asset clip): Declared source range exceeds' in result.stderr
 
 
+@pytest.fixture
+def captioned_show(show: Path) -> Path:
+    document = loads(show.read_text())
+    body = document['body']
+    data = (
+        b'\xef\xbb\xbfWEBVTT\r\n\r\nNOTE test cue\r\n\r\n'
+        b'phrase\r\n00:00.035 --> 00:00.190\r\nBonjour &amp; salut\r\n'
+    )
+    show.with_name('captions.vtt').write_bytes(data)
+    body['assets'].append(
+        {
+            'name': 'captions',
+            'encoding': 'webvtt',
+            'location': {'kind': 'relative_file', 'path': 'captions.vtt'},
+            'content': {'byte_length': len(data), 'sha256': sha256(data).hexdigest()},
+        }
+    )
+    body['captions'] = [
+        {
+            'language': 'en',
+            'captions': [{'start': 0, 'end': 2, 'language': 'en', 'text': 'Hello'}],
+        },
+        {'language': 'fr', 'asset': 'captions', 'offset': 1},
+    ]
+    show.write_text(dumps(document))
+    return show
+
+
+def test_webvtt_caption_offsets_keep_exact_source_times(captioned_show: Path) -> None:
+    with closing(prepare_show(captioned_show, Event())) as prepared:
+        _, track = prepared.captions
+        assert track.at(Fraction(134_999)) == ('', 135_000)
+        assert track.at(Fraction(135_000)) == ('Bonjour & salut', 290_000)
+        assert track.at(Fraction(290_000)) == ('', None)
+
+    caption_file = captioned_show.with_name('captions.vtt')
+    data = caption_file.read_bytes().replace(b'00:00.190', b'00:00.190 line:10')
+    caption_file.write_bytes(data)
+    document = loads(captioned_show.read_text())
+    document['body']['assets'][-1]['content'] = {
+        'byte_length': len(data),
+        'sha256': sha256(data).hexdigest(),
+    }
+    captioned_show.write_text(dumps(document))
+    with pytest.raises(ValueError, match=r'Caption track fr.*plain-text timed cue'):
+        prepare_show(captioned_show, Event())
+
+
 def test_window_plays_overlapping_video_from_leased_bytes(
     video_show: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -272,9 +321,10 @@ def test_window_plays_overlapping_video_from_leased_bytes(
 
 
 def test_window_prepares_without_output_until_play(
-    show: Path,
+    captioned_show: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    show = captioned_show
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication([])
     window = Window()
@@ -308,6 +358,7 @@ def test_window_prepares_without_output_until_play(
             app.processEvents()
             sleep(0.01)
         assert window.player is not None, window.status.text()
+        window.player = Player(window.player.score, Clock())
         assert window.settings.value('recent') == [str(show)]
         assert window.surface.image is None
         assert window.next_surface.accessibleName() == 'Second'
@@ -318,12 +369,25 @@ def test_window_prepares_without_output_until_play(
         assert not window.isFullScreen()
         assert window.audience.image is None
         actions['Play'].trigger()
+        assert window.audience.caption == 'Hello'
+        captioned = window.audience.grab().toImage()
+        assert any(
+            captioned.pixelColor(x, y).red() > 230
+            and captioned.pixelColor(x, y).green() > 230
+            and captioned.pixelColor(x, y).blue() > 230
+            for x in range(captioned.width() // 3, 2 * captioned.width() // 3, 2)
+            for y in range(3 * captioned.height() // 4, captioned.height(), 2)
+        )
         assert window.surface.grab().toImage().pixelColor(
             window.surface.width() // 2, window.surface.height() // 2
         ) == QColor('blue')
         actions['Next'].trigger()
         assert window.surface.accessibleName() == 'Second'
         assert window.audience.image is window.surface.image
+        assert window.audience.caption == ''
+        window.caption_tracks.setCurrentIndex(2)
+        window.caption_tracks.activated.emit(2)
+        assert window.audience.caption == 'Bonjour & salut'
         actions['Blackout'].trigger()
         assert window.audience.grab().toImage().pixelColor(0, 0) == QColor('black')
         app.screenRemoved.emit(app.screens()[0])

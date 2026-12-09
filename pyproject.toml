@@ -29,7 +29,7 @@ bundle = [
 dev = ["pytest", "ruff", "ty"]
 
 [tool.uv.sources]
-ufor = { git = "ssh://git@github.com/rec/ufor.git", rev = "30996812baa01b10c2874ab6341a190c2de8ce22" }
+ufor = { git = "ssh://git@github.com/rec/ufor.git", rev = "f4eda4c2d8d0a558d1da5911f917351122b55e76" }
 
 [tool.pyside6.deploy]
 title = "slyde"

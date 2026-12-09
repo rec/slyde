@@ -44,7 +44,13 @@ per show. [Qt media player](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia
 Playback supports cuts, crossfades, left-to-right wipes, and
 automatic, manual, or named-cue advance. Hold freezes the current overlap
 until released. A show with three overlapping visuals fails preparation.
-Independent accompaniment, captions, and run export are future work.
+Caption-only shows support inline tracks and sealed UTF-8 WebVTT with
+plain-text, non-overlapping cues. The operator can switch languages or turn
+captions off. Captions follow the authored score position through jumps and
+holds, and a positive track offset delays the cue. WebVTT styling, regions,
+and per-cue placement are rejected. [WebVTT specification](https://www.w3.org/TR/webvtt1/)
+
+Independent accompaniment and run export are future work.
 The worker checks for cancellation between items and while waiting for video.
 An in-progress filesystem or native decoder call must return before shutdown
 can finish.

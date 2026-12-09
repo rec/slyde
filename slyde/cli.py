@@ -60,7 +60,8 @@ def main() -> int:
                 count = len(show.score.body.items) - len(show.videos)
                 print(
                     f'{show.score.title}: {count} still images verified, '
-                    f'{len(show.videos)} video slides verified'
+                    f'{len(show.videos)} video slides verified, '
+                    f'{len(show.captions)} caption tracks verified'
                 )
         finally:
             app.quit()

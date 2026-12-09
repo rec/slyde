@@ -12,6 +12,7 @@ from ufor.assets import Asset
 from ufor.slideshow import Fit, Slide, SlideshowScore, VisualKind
 
 from .assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
+from .captions import Captions, prepare_captions
 
 # Initialize the score models before Shiboken installs its import hooks.
 # isort: split
@@ -31,6 +32,7 @@ class PreparedShow:
     score: SlideshowScore
     images: dict[str, QImage]
     videos: dict[str, VideoSource]
+    captions: list[Captions]
     leases: ExitStack
 
     def close(self) -> None:
@@ -39,8 +41,9 @@ class PreparedShow:
 
 def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
     score = read_show(path)
-    if score.body.accompaniment is not None or score.body.captions:
-        raise ValueError('This player cannot prepare accompaniment or captions yet')
+    if score.body.accompaniment is not None:
+        raise ValueError('This player cannot prepare accompaniment yet')
+    captions = prepare_captions(path.parent, score)
     images: dict[str, QImage] = {}
     videos: dict[str, VideoSource] = {}
     video_paths: dict[str, Path] = {}
@@ -90,7 +93,7 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
                 image = load_slide(path.parent, asset, slide)
             if index < 2:
                 images[slide.name] = image
-        return PreparedShow(score, images, videos, leases.pop_all())
+        return PreparedShow(score, images, videos, captions, leases.pop_all())
 
 
 def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:

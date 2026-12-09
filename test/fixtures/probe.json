@@ -40,6 +40,14 @@
     ],
     "transitions": [
       {"outgoing": "red", "incoming": "clip", "kind": "crossfade", "duration": 300}
+    ],
+    "captions": [
+      {
+        "language": "en",
+        "captions": [
+          {"start": 700, "end": 1300, "language": "en", "text": "Test pattern"}
+        ]
+      }
     ]
   }
 }

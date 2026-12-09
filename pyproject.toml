@@ -5,6 +5,7 @@ description = "Desktop player for uFor slideshow scores"
 requires-python = ">=3.13"
 dependencies = [
     "pydantic>=2.13",
+    "pyside6-addons==6.12.1",
     "pyside6-essentials",
     "reccy>=0.2.0",
     "tyro",

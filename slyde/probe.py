@@ -13,11 +13,15 @@ from PySide6.QtMultimedia import (
     QVideoSink,
 )
 
+from .audio import inspect_pcm
 from .video import video_duration_ms
 from .window import Surface
 
 
 def check_backend(still: Path, video: Path, audio: Path) -> str:
+    pcm = inspect_pcm(audio)
+    if pcm.rate != 48_000 or pcm.frames < pcm.rate:
+        raise ValueError('Audio probe requires at least one second of 48 kHz PCM')
     image = QImageReader(str(still)).read()
     if image.isNull():
         raise ValueError(f'Cannot decode probe image {still}')

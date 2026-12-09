@@ -58,6 +58,11 @@ jobs:
           pactl load-module module-null-sink sink_name=slyde_probe rate=48000 channels=2
           pactl set-default-sink slyde_probe
           uv run --no-sync slyde probe test/fixtures/probe.png test/fixtures/probe.mp4 test/fixtures/probe.wav --audio-output
+      - name: Measure playback observations on the virtual output
+        if: runner.os == 'Linux'
+        env:
+          SLYDE_VERIFY_AUDIO_VIDEO: '1'
+        run: uv run --no-sync pytest -q -s test/test_audio.py -k observed_audio_video
       - name: Build the standalone bundle
         if: inputs.bundle
         run: uv run --no-sync python scripts/build_bundle.py

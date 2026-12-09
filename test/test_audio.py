@@ -1,18 +1,24 @@
 import wave
+from collections.abc import Callable
 from contextlib import closing
 from fractions import Fraction
 from json import dumps, loads
+from os import getenv
 from pathlib import Path
 from threading import Event
+from time import monotonic, sleep
 
 import pytest
+from PySide6.QtCore import QSettings
 from PySide6.QtMultimedia import QAudioFormat, QtAudio
+from PySide6.QtWidgets import QApplication
 from ufor.slideshow_playback import PlaybackAction
 
 from slyde import audio
 from slyde.assets import read_show
 from slyde.media import prepare_show
-from slyde.player import AudioPosition, Player
+from slyde.player import AudioPosition, Player, State
+from slyde.window import Window
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -152,3 +158,61 @@ def test_output_pushes_only_pcm_frames_in_the_half_open_source_range(
 def test_fractional_audio_range_cannot_extend_past_the_file() -> None:
     with pytest.raises(ValueError, match='within the WAV'):
         audio.prepare_pcm(FIXTURES / 'probe.wav', Fraction(0), Fraction(2_000_001))
+
+
+@pytest.mark.skipif(
+    not getenv('SLYDE_VERIFY_AUDIO_VIDEO'),
+    reason='requires a dedicated Qt audio output',
+)
+def test_observed_audio_video_positions_on_a_dedicated_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication([])
+    window = Window()
+    report = tmp_path / 'run.json'
+    window.run_output = report
+    window.settings = QSettings(
+        str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat
+    )
+
+    def wait_until(ready: Callable[[], bool]) -> None:
+        deadline = monotonic() + 8
+        while not ready() and monotonic() < deadline:
+            app.processEvents()
+            sleep(0.01)
+        assert ready(), window.status.text()
+
+    try:
+        window.show()
+        window.load(FIXTURES / 'probe.json')
+        wait_until(lambda: window.player is not None)
+        actions = {a.text(): a for a in window.menuBar().actions()[0].menu().actions()}
+        actions['Play'].trigger()
+        wait_until(lambda: report.is_file())
+        assert window.player is not None and window.player.state == State.finished
+        saved = loads(report.read_text())
+        events = saved['observations']
+        paired = [
+            e
+            for e in events
+            if e['action'] == 'painted'
+            and 'clip' in e['video_pts_us']
+            and e['audio_range_us'] is not None
+        ]
+        assert paired
+        # Clip starts at score 700 ms and source 500 ms. The raw WAV output
+        # and submitted video frame must agree with that 200 ms offset.
+        drift = max(
+            abs(e['audio_range_us'] - (200_000 + e['video_pts_us']['clip']))
+            for e in paired
+        )
+        print(f'Maximum observed time difference on virtual output: {drift} µs')
+        assert drift <= 200_000
+        assert any(
+            e['caption'] == 'Test pattern' and e['audio_range_us'] >= 700_000
+            for e in paired
+        )
+    finally:
+        window.close()
+        app.shutdown()

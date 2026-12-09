@@ -114,3 +114,6 @@ bundled checks, and writes the verified archive and SHA-256 file under
 each platform. The archive records its source revision and build tools in
 `BUILD.json` and includes [third-party notices and source links](THIRD_PARTY.md).
 The macOS bundle has no Developer ID signature or notarization.
+On Windows, install the current Microsoft Visual C++ v14 x64 Redistributable
+if it is missing, then run `slyde_app.exe` from `slyde.dist`.
+[Microsoft runtime downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)

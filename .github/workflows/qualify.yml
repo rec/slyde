@@ -7,6 +7,9 @@ on:
         description: Build and verify standalone bundles
         type: boolean
         default: true
+      windows_from:
+        description: Repackage a verified Windows archive from this workflow run ID
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +19,7 @@ env:
 
 jobs:
   qualify:
+    if: inputs.windows_from == ''
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +78,37 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: slyde-candidate-${{ matrix.os }}
+          path: dist/candidates/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  repackage-windows:
+    if: inputs.windows_from != ''
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          python-version: '3.13'
+      - name: Fetch and verify the repackaged Windows archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.windows_from }}
+        shell: pwsh
+        run: |
+          if ($env:SOURCE_RUN -notmatch '^\d+$') { throw 'Expected a workflow run ID' }
+          gh run download $env:SOURCE_RUN --name slyde-candidate-windows-2025 --dir dist/previous
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-project python scripts/package_bundle.py dist/previous
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: slyde-candidate-windows-2025
           path: dist/candidates/*
           if-no-files-found: error
           compression-level: 0

@@ -1,5 +1,7 @@
 """Open sealed assets from one local slideshow package."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,12 +37,16 @@ def read_show(path: Path) -> SlideshowScore:
     return score
 
 
-def read_image_bytes(root: Path, asset: Asset) -> bytes:
+@contextmanager
+def verified_asset_path(
+    root: Path, asset: Asset, maximum_bytes: int, media_kind: MediaKind
+) -> Generator[Path]:
+    """Lease a verified package snapshot for the full lifetime of a decoder."""
     if not isinstance(asset.location, RelativeFileLocation):
-        raise ValueError('Still playback requires a relative-file asset')
+        raise ValueError('Playback requires a relative-file asset')
     content = asset.content
     if content is None or content.sha256 is None or content.byte_length is None:
-        raise ValueError('Image needs a sealed SHA-256 and byte length')
+        raise ValueError('Asset needs a sealed SHA-256 and byte length')
     expected = ObjectIdentity(sha256=content.sha256, length=content.byte_length)
     source_key = source_fingerprint(
         asset.location.model_dump(mode='json'), {'root': str(root)}, expected, {}
@@ -55,7 +61,7 @@ def read_image_bytes(root: Path, asset: Asset) -> bytes:
             source_key=source_key,
             source_kind=SourceKind.local_file,
             trusted_immutable=False,
-            maximum_bytes=MAX_IMAGE_BYTES,
-            media_kind=MediaKind.image,
-        ) as file:
-            return file.read(MAX_IMAGE_BYTES + 1)
+            maximum_bytes=maximum_bytes,
+            media_kind=media_kind,
+        ):
+            yield store.object_path(expected)

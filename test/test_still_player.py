@@ -10,10 +10,11 @@ import pytest
 from PySide6.QtCore import QMimeData, QPointF, QRectF, QSettings, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtWidgets import QApplication
+from reccy.runtime.assets import MediaKind
 from ufor.slideshow import Fit
 from ufor.slideshow_playback import StillAction
 
-from slyde.assets import read_show
+from slyde.assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
 from slyde.media import image_target, prepare_show
 from slyde.player import Player, State
 from slyde.window import Window
@@ -102,6 +103,18 @@ def test_changed_asset_never_reaches_the_decoder(show: Path) -> None:
         ValueError, match=rf'one \(asset photo\).*{sha256(data).hexdigest()}'
     ):
         prepare_show(show, Event())
+
+
+def test_leased_decoder_path_survives_changes_to_the_source(show: Path) -> None:
+    asset = read_show(show).body.assets[0]
+    original = show.with_name('photo.png')
+    expected = original.read_bytes()
+    with verified_asset_path(
+        show.parent, asset, MAX_IMAGE_BYTES, MediaKind.image
+    ) as path:
+        original.write_bytes(b'changed')
+        assert path.read_bytes() == expected
+    assert not path.exists()
 
 
 def test_exif_orientation_is_applied_before_crop(show: Path) -> None:

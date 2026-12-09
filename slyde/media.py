@@ -4,15 +4,15 @@ from math import ceil, floor
 from pathlib import Path
 from threading import Event
 
-from reccy.runtime.assets import AssetCacheError
+from reccy.runtime.assets import AssetCacheError, MediaKind
 from ufor.assets import Asset
 from ufor.slideshow import Fit, Slide, SlideshowScore
 
-from .assets import read_image_bytes, read_show
+from .assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
 
 # Initialize the score models before Shiboken installs its import hooks.
 # isort: split
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QImageReader, QTransform
 
 MAX_DIMENSION = 8192
@@ -36,7 +36,8 @@ def prepare_show(
 
 def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:
     try:
-        image = _decode(read_image_bytes(root, asset), asset.encoding)
+        with verified_asset_path(root, asset, MAX_IMAGE_BYTES, MediaKind.image) as path:
+            image = _decode(path, asset.encoding)
     except (OSError, ValueError, AssetCacheError) as error:
         raise ValueError(f'{slide.name} (asset {asset.name}): {error}') from error
 
@@ -70,15 +71,11 @@ def image_target(image: QImage, viewport: QRectF, fit: Fit) -> QRectF:
     )
 
 
-def _decode(data: bytes, encoding: str) -> QImage:
+def _decode(path: Path, encoding: str) -> QImage:
     declared = 'jpeg' if encoding.lower() == 'jpg' else encoding.lower()
     if declared not in ('png', 'jpeg'):
         raise ValueError(f'Unsupported still-image encoding: {encoding}')
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
-        raise ValueError('Unable to open image bytes')
-    reader = QImageReader(buffer)
+    reader = QImageReader(str(path))
     reader.setDecideFormatFromContent(True)
     reader.setAutoTransform(True)
     if not reader.canRead():

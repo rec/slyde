@@ -2,6 +2,11 @@ name: Qualify slyde bundle
 
 on:
   workflow_dispatch:
+    inputs:
+      bundle:
+        description: Build and verify standalone bundles
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 libpulse0 libva-drm2 libva-x11-2
       - name: Set up the MSVC tools
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && inputs.bundle
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -46,6 +51,8 @@ jobs:
       - name: Probe the installed backend
         run: uv run --no-sync slyde probe test/fixtures/probe.png test/fixtures/probe.mp4 test/fixtures/probe.wav
       - name: Build the standalone bundle
+        if: inputs.bundle
         run: uv run --no-sync python scripts/build_bundle.py
       - name: Probe the bundled backend
+        if: inputs.bundle
         run: uv run --no-sync python scripts/probe_bundle.py

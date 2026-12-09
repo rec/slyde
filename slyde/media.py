@@ -1,5 +1,8 @@
-"""Verify and decode the still-image playback profile."""
+"""Verify and prepare the local visual playback profile."""
 
+from contextlib import ExitStack
+from dataclasses import dataclass
+from fractions import Fraction
 from math import ceil, floor
 from pathlib import Path
 from threading import Event
@@ -15,27 +18,79 @@ from .assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QImageReader, QTransform
 
+from .video import VideoSource, prepare_video
+
 MAX_DIMENSION = 8192
 MAX_PIXELS = 16_000_000
+MAX_VIDEO_BYTES = 1024**3
+MAX_SHOW_VIDEO_BYTES = 4 * MAX_VIDEO_BYTES
 
 
-def prepare_show(
-    path: Path, cancelled: Event
-) -> tuple[SlideshowScore, dict[str, QImage]]:
+@dataclass
+class PreparedShow:
+    score: SlideshowScore
+    images: dict[str, QImage]
+    videos: dict[str, VideoSource]
+    leases: ExitStack
+
+    def close(self) -> None:
+        self.leases.close()
+
+
+def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
     score = read_show(path)
     if score.body.accompaniment is not None or score.body.captions:
         raise ValueError('This player cannot prepare accompaniment or captions yet')
     images: dict[str, QImage] = {}
+    videos: dict[str, VideoSource] = {}
+    video_paths: dict[str, Path] = {}
+    video_bytes = 0
     assets = {a.name: a for a in score.body.assets}
-    for index, slide in enumerate(score.body.items):
-        if cancelled.is_set():
-            break
-        if slide.visual_kind == VisualKind.video:
-            raise ValueError(f'{slide.name}: this player cannot prepare video yet')
-        image = load_slide(path.parent, assets[slide.asset], slide)
-        if index < 2:
-            images[slide.name] = image
-    return score, images
+    rate = score.timebase.rate
+    tick_us = Fraction(rate.denominator * 1_000_000, rate.numerator)
+    with ExitStack() as leases:
+        for index, slide in enumerate(score.body.items):
+            if cancelled.is_set():
+                raise ValueError('Show preparation cancelled')
+            asset = assets[slide.asset]
+            if slide.visual_kind == VisualKind.video:
+                try:
+                    if asset.encoding.lower() != 'mp4':
+                        raise ValueError('Video encoding must be MP4')
+                    if asset.name not in video_paths:
+                        if asset.content is None or asset.content.byte_length is None:
+                            raise ValueError(
+                                'Video needs a sealed SHA-256 and byte length'
+                            )
+                        video_bytes += asset.content.byte_length
+                        if video_bytes > MAX_SHOW_VIDEO_BYTES:
+                            raise ValueError(
+                                'Show exceeds the 4 GiB video snapshot limit'
+                            )
+                        video_paths[asset.name] = leases.enter_context(
+                            verified_asset_path(
+                                path.parent, asset, MAX_VIDEO_BYTES, MediaKind.other
+                            )
+                        )
+                    assert (
+                        slide.source_start is not None and slide.source_end is not None
+                    )
+                    source = VideoSource(
+                        video_paths[asset.name],
+                        slide.source_start * tick_us,
+                        slide.source_end * tick_us,
+                    )
+                    image = transform_visual(prepare_video(source, cancelled), slide)
+                    videos[slide.name] = source
+                except (OSError, ValueError, AssetCacheError) as error:
+                    raise ValueError(
+                        f'{slide.name} (asset {asset.name}): {error}'
+                    ) from error
+            else:
+                image = load_slide(path.parent, asset, slide)
+            if index < 2:
+                images[slide.name] = image
+        return PreparedShow(score, images, videos, leases.pop_all())
 
 
 def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:
@@ -44,7 +99,10 @@ def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:
             image = _decode(path, asset.encoding)
     except (OSError, ValueError, AssetCacheError) as error:
         raise ValueError(f'{slide.name} (asset {asset.name}): {error}') from error
+    return transform_visual(image, slide)
 
+
+def transform_visual(image: QImage, slide: Slide) -> QImage:
     crop = slide.crop
     width, height = image.width(), image.height()
     left = floor(crop.x * width)

@@ -1,16 +1,23 @@
-"""Qt operator and presentation window for a still show."""
+"""Qt operator and presentation windows."""
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
 from threading import Event
 
 from reccy.runtime.assets import AssetCacheError
-from ufor.slideshow import Fit, SlideshowScore
+from ufor.slideshow import Fit, Slide, VisualKind
 from ufor.slideshow_playback import PlaybackAction
 
-from .media import image_target, load_slide, prepare_show
-from .player import Player, State
+from .media import (
+    PreparedShow,
+    image_target,
+    load_slide,
+    prepare_show,
+    transform_visual,
+)
+from .player import ANIMATION_INTERVAL_MS, Player, State
 
 # isort: split
 from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer, Signal
@@ -39,7 +46,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-type WorkResult = tuple[SlideshowScore, dict[str, QImage]] | dict[str, QImage]
+from .video import VideoDecoder
+
+type WorkResult = PreparedShow | dict[str, QImage]
 
 
 class Application(QApplication):
@@ -109,7 +118,9 @@ class Window(QMainWindow):
         self.settings = QSettings('slyde', 'slyde')
         self.player: Player | None = None
         self.path: Path | None = None
+        self.prepared: PreparedShow | None = None
         self.images: dict[str, QImage] = {}
+        self.decoders: dict[str, VideoDecoder] = {}
         self.surface = Surface()
         self.surface.setAccessibleName('Current slide preview')
         self.next_surface = Surface()
@@ -238,6 +249,7 @@ class Window(QMainWindow):
     def load(self, path: Path) -> None:
         self.timer.stop()
         self._cancel()
+        self._release_show()
         self.player = None
         self.path = path.absolute()
         self.images.clear()
@@ -266,6 +278,9 @@ class Window(QMainWindow):
         self.timer.stop()
         self.poller.stop()
         self._cancel()
+        self._release_show()
+        if self.future is not None:
+            self.future.add_done_callback(_discard_preparation)
         self.worker.shutdown(wait=False, cancel_futures=True)
         event.accept()
 
@@ -311,6 +326,7 @@ class Window(QMainWindow):
             return
         self.future = None
         if self.pending is not None:
+            _discard_preparation(future)
             self._submit(self.pending)
             return
         self.poller.stop()
@@ -322,9 +338,11 @@ class Window(QMainWindow):
             if self.preparing or self.loading is not None:
                 self._failure(error)
             return
-        if isinstance(result, tuple):
+        if isinstance(result, PreparedShow):
             if self.preparing:
-                score, self.images = result
+                self.prepared = result
+                score = result.score
+                self.images = result.images.copy()
                 self.player = Player(score)
                 cues = dict.fromkeys(
                     s.cue for s in score.body.items if s.cue is not None
@@ -343,6 +361,8 @@ class Window(QMainWindow):
                 if self.initial_fullscreen:
                     self._fullscreen()
                     self.initial_fullscreen = False
+            else:
+                result.close()
         elif self.loading is not None:
             self.loading = None
             self.images.update(result)
@@ -375,10 +395,13 @@ class Window(QMainWindow):
 
     def _stop(self) -> None:
         self._cancel()
+        self._stop_decoders()
         self.timer.stop()
         self.preparing = False
         if self.player is not None:
             self.player.stop()
+            if self.prepared is not None:
+                self.images = self.prepared.images.copy()
             self._refresh()
         else:
             self.status.setText('Open a slideshow to begin.')
@@ -440,9 +463,78 @@ class Window(QMainWindow):
         self.preparing = False
         self.loading = None
         self.timer.stop()
+        self._stop_decoders()
         if self.player is not None:
             self.player.state = State.failed
         self.status.setText(f'Failed · {error}')
+
+    def _stop_decoders(self) -> None:
+        for decoder in self.decoders.values():
+            decoder.close()
+        self.decoders.clear()
+
+    def _release_show(self) -> None:
+        self._stop_decoders()
+        if self.prepared is not None:
+            self.prepared.close()
+            self.prepared = None
+
+    def _sync_video(
+        self,
+        player: Player,
+        slide: Slide,
+        outgoing: Slide | None,
+        upcoming: Slide | None,
+    ) -> bool:
+        prepared = self.prepared
+        if prepared is None or player.state == State.ready:
+            return False
+        active = [
+            s for s in (slide, outgoing) if s is not None and s.name in prepared.videos
+        ]
+        required = active.copy()
+        if (
+            upcoming is not None
+            and upcoming.name in prepared.videos
+            and len(required) < 2
+        ):
+            required.append(upcoming)
+        names = {s.name for s in required}
+        for name in tuple(self.decoders):
+            if name not in names:
+                self.decoders.pop(name).close()
+        held = player.playback is not None and player.playback.held
+        for item in required:
+            name = item.name
+            position = player.visual_time_us(name)
+            running = (
+                position is not None and player.state == State.playing and not held
+            )
+            if (decoder := self.decoders.get(name)) is None:
+                decoder = VideoDecoder(prepared.videos[name], self)
+                self.decoders[name] = decoder
+                decoder.frame_ready.connect(
+                    lambda s=item, d=decoder: self._video_frame(s, d),
+                    Qt.ConnectionType.QueuedConnection,
+                )
+                decoder.failed.connect(
+                    lambda error, s=item, d=decoder: self._video_error(s, d, error),
+                    Qt.ConnectionType.QueuedConnection,
+                )
+                decoder.synchronize(position or Fraction(0), running)
+                decoder.open()
+            else:
+                decoder.synchronize(position or Fraction(0), running)
+        return bool(active) and player.state == State.playing and not held
+
+    def _video_frame(self, slide: Slide, decoder: VideoDecoder) -> None:
+        if self.decoders.get(slide.name) is decoder and decoder.image is not None:
+            self.images[slide.name] = transform_visual(decoder.image, slide)
+            self._wake()
+
+    def _video_error(self, slide: Slide, decoder: VideoDecoder, error: str) -> None:
+        if self.decoders.get(slide.name) is decoder:
+            self._failure(ValueError(f'{slide.name} (asset {slide.asset}): {error}'))
 
     def _refresh(self) -> None:
         player = self.player
@@ -454,6 +546,7 @@ class Window(QMainWindow):
         )
         self.timer.stop()
         if current is None:
+            self._stop_decoders()
             self.status.setText(f'{player.score.title} · Finished')
             self.description.clear()
             self.next_surface.image = None
@@ -465,6 +558,7 @@ class Window(QMainWindow):
         upcoming = items[index + 1] if index + 1 < len(items) else None
         transition = playback.transition if playback is not None else None
         outgoing = items[index - 1] if transition is not None else None
+        video_running = self._sync_video(player, slide, outgoing, upcoming)
         needed = [slide]
         if outgoing is not None:
             needed.append(outgoing)
@@ -498,7 +592,14 @@ class Window(QMainWindow):
         self.audience.fit = self.surface.fit
         self.audience.transition = self.surface.transition
         self.audience.update()
-        missing = next((s for s in needed if s.name not in self.images), None)
+        missing = next(
+            (
+                s
+                for s in needed
+                if s.visual_kind == VisualKind.image and s.name not in self.images
+            ),
+            None,
+        )
         if missing is not None and self.loading != missing.name:
             self._cancel()
             self.loading = missing.name
@@ -517,8 +618,22 @@ class Window(QMainWindow):
         self.description.setText(
             ' · '.join(v for v in (slide.alt, slide.description) if v)
         )
-        if (delay := player.delay_ms()) is not None:
+        delay = player.delay_ms()
+        if video_running:
+            delay = (
+                min(delay, ANIMATION_INTERVAL_MS)
+                if delay is not None
+                else ANIMATION_INTERVAL_MS
+            )
+        if delay is not None:
             self.timer.start(min(delay, 2_147_483_647))
+
+
+def _discard_preparation(future: Future[WorkResult]) -> None:
+    if not future.cancelled() and future.exception() is None:
+        result = future.result()
+        if isinstance(result, PreparedShow):
+            result.close()
 
 
 def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:

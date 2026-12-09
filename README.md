@@ -1,6 +1,6 @@
 # slyde
 
-slyde opens sealed local still-image shows written in the uFor slideshow
+slyde opens sealed local image and video shows written in the uFor slideshow
 format. It uses uFor's Python evaluator as the source of truth for advance,
 Hold, navigation, transitions, and logical run observations.
 
@@ -12,7 +12,7 @@ uv run --no-sync slyde
 ```
 
 Use the locked checkout for this milestone. It pins the uFor revision that
-provides the still-image evaluator.
+provides the playback evaluator.
 
 Open or drop a JSON or TOML show and press **Play** when preparation completes.
 The Slideshow menu also lists recently opened shows. Use
@@ -25,21 +25,29 @@ active audience display pauses playback and hides the audience window.
 zero-based screen index. Stop returns to Ready. Play starts a new run after
 completion. Use the Cues menu to send a named cue.
 
-Each referenced PNG or JPEG must have a relative location, byte length, and
-SHA-256. Preparation verifies and decodes each used image. It keeps two images
+Each referenced asset must have a relative location, byte length, and SHA-256.
+Preparation verifies and decodes each used PNG or JPEG. It keeps two images
 in the ready preview and loads subsequent images on one background worker.
 Per-image limits are 32 MiB encoded, 8,192 pixels on either axis, and 16 million
 decoded pixels. Rendering applies EXIF orientation, normalized crop,
 authored clockwise rotation, and contain/cover/stretch fitting, in that order.
 The presentation background is black. [Qt image decoder](https://doc.qt.io/qtforpython-6/PySide6/QtGui/QImageReader.html)
 
-Still-image playback supports cuts, crossfades, left-to-right wipes, and
+Video uses one seekable H.264 track per MP4, up to 1920 × 1080 (or the portrait
+equivalent) and a declared 60 fps. Source ranges are half-open in the score
+timebase. Preparation seeks within the verified snapshot to check both ends of
+each range. slyde applies video orientation before authored crop, rotation and
+fit, and mutes embedded audio. Verified video snapshots stay available until
+the show is closed or replaced. The limits are 1 GiB per video asset and 4 GiB
+per show. [Qt media player](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia/QMediaPlayer.html)
+
+Playback supports cuts, crossfades, left-to-right wipes, and
 automatic, manual, or named-cue advance. Hold freezes the current overlap
 until released. A show with three overlapping visuals fails preparation.
-Video, audio, captions, and run export are future work.
-The worker cancels between images. An in-progress filesystem or native
-decoder operation must return before process shutdown can finish. Packaging and
-decoder shutdown qualification across macOS, Windows, and Linux are pending.
+Independent accompaniment, captions, and run export are future work.
+The worker checks for cancellation between items and while waiting for video.
+An in-progress filesystem or native decoder call must return before shutdown
+can finish.
 
 ## Checks
 
@@ -57,7 +65,8 @@ uv run --no-sync python scripts/build_bundle.py
 uv run --no-sync python scripts/probe_bundle.py
 ```
 
-The probe renders a PNG offscreen, seeks two concurrent H.264 decoders to
+The bundle runs `check` on a sealed PNG and MP4 score. The backend probe
+renders a PNG offscreen, seeks two concurrent H.264 decoders to
 different positions, and observes at least one second of decoded 48 kHz PCM
 audio. The standalone check launches from a temporary directory with system
 paths. Physical displays, speakers, and playback synchronization need separate

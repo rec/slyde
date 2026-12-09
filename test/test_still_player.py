@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from contextlib import closing
 from hashlib import sha256
 from json import dumps, loads
 from pathlib import Path
@@ -83,7 +85,8 @@ def show(tmp_path: Path) -> Path:
 
 
 def test_ready_profiles_verify_images_crop_and_bound_lookahead(show: Path) -> None:
-    _, images = prepare_show(show, Event())
+    with closing(prepare_show(show, Event())) as prepared:
+        images = prepared.images
     assert list(images) == ['one', 'two']
     first = images['one']
     assert (first.width(), first.height()) == (2, 2)
@@ -137,7 +140,8 @@ def test_exif_orientation_is_applied_before_crop(show: Path) -> None:
     item['crop'] = {'x': 0, 'y': 0, 'width': 1, 'height': 0.5}
     item['rotation'] = 0
     show.write_text(dumps(document))
-    _, images = prepare_show(show, Event())
+    with closing(prepare_show(show, Event())) as prepared:
+        images = prepared.images
     upright_crop = images['one']
     assert (upright_crop.width(), upright_crop.height()) == (16, 16)
     assert upright_crop.pixelColor(8, 8).red() > 200
@@ -157,6 +161,114 @@ def test_installed_check_command_validates_a_package(show: Path) -> None:
     )
     assert result.returncode == 1
     assert 'one (asset photo)' in result.stderr
+
+
+@pytest.fixture
+def video_show(show: Path) -> Path:
+    document = loads(show.read_text())
+    body = document['body']
+    fixture = Path(__file__).parent / 'fixtures' / 'probe.mp4'
+    data = fixture.read_bytes()
+    show.with_name('clip.mp4').write_bytes(data)
+    body['assets'].append(
+        {
+            'name': 'clip',
+            'encoding': 'mp4',
+            'location': {'kind': 'relative_file', 'path': 'clip.mp4'},
+            'content': {'byte_length': len(data), 'sha256': sha256(data).hexdigest()},
+        }
+    )
+    for slide, start in zip(body['items'][:2], (1, 4), strict=True):
+        slide.update(
+            asset='clip',
+            visual_kind='video',
+            source_start=start,
+            source_end=start + 14,
+            duration=14,
+        )
+    body['transitions'] = [
+        {'outgoing': 'one', 'incoming': 'two', 'kind': 'crossfade', 'duration': 7}
+    ]
+    show.write_text(dumps(document))
+    return show
+
+
+def test_installed_check_verifies_video_source_ranges(video_show: Path) -> None:
+    executable = which('slyde')
+    assert executable is not None
+    result = run(
+        [executable, 'check', str(video_show)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert '2 video slides verified' in result.stdout
+    document = loads(video_show.read_text())
+    document['body']['items'][1].update(source_start=8, source_end=22)
+    video_show.write_text(dumps(document))
+    result = run(
+        [executable, 'check', str(video_show)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert 'two (asset clip): Declared source range exceeds' in result.stderr
+
+
+def test_window_plays_overlapping_video_from_leased_bytes(
+    video_show: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
+    app = QApplication([])
+    window = Window()
+    window.settings = QSettings(
+        str(video_show.with_name('preferences.ini')), QSettings.Format.IniFormat
+    )
+
+    def await_condition(ready: Callable[[], bool]) -> None:
+        deadline = monotonic() + 8
+        while not ready() and monotonic() < deadline:
+            app.processEvents()
+            sleep(0.01)
+        assert ready(), window.status.text()
+
+    try:
+        window.show()
+        window.load(video_show)
+        await_condition(lambda: window.player is not None)
+        assert window.prepared is not None
+        snapshot = window.prepared.videos['one'].path
+        assert snapshot == window.prepared.videos['two'].path
+        video_show.with_name('clip.mp4').write_bytes(b'changed after preparation')
+
+        actions = {a.text(): a for a in window.menuBar().actions()[0].menu().actions()}
+        actions['Play'].trigger()
+        await_condition(
+            lambda: (
+                window.surface.transition is not None
+                and len(window.decoders) == 2
+                and all(d.image is not None for d in window.decoders.values())
+            )
+        )
+        assert window.decoders['one'].player.position() > 200
+        assert window.decoders['two'].player.position() >= 400
+        actions['Hold'].trigger()
+        await_condition(
+            lambda: all(not d.player.isPlaying() for d in window.decoders.values())
+        )
+        assert window.player is not None
+        assert window.player.playback is not None and window.player.playback.held
+        assert window.surface.transition is not None
+        actions['Next'].trigger()
+        await_condition(lambda: not window.decoders)
+        assert window.surface.transition is None
+        assert snapshot.is_file()
+    finally:
+        window.close()
+        app.shutdown()
+    assert not snapshot.exists()
 
 
 def test_window_prepares_without_output_until_play(

@@ -53,6 +53,24 @@ class Player:
             elapsed += max(0, self._exact_tick() - self._through)
         return float(min(elapsed / transition.duration, 1))
 
+    def visual_time_us(self, item: str) -> Fraction | None:
+        playback = self.playback
+        if playback is None:
+            return None
+        if playback.item == item:
+            tick = playback.local_tick
+        elif playback.transition is not None and playback.transition.outgoing == item:
+            tick = playback.transition.outgoing_tick
+        else:
+            return None
+        if tick is None:
+            return None
+        elapsed = Fraction(tick)
+        if not playback.held and not playback.waiting:
+            elapsed += max(0, self._exact_tick() - self._through)
+        rate = self.score.timebase.rate
+        return elapsed * rate.denominator * 1_000_000 / rate.numerator
+
     def play(self) -> None:
         if self.state in (State.ready, State.finished):
             self.stop()

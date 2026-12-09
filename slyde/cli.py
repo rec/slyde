@@ -1,6 +1,7 @@
 """Command-line entry points for the desktop player and package check."""
 
 import sys
+from contextlib import closing
 from pathlib import Path
 from threading import Event
 
@@ -20,7 +21,7 @@ class Play(BaseModel, frozen=True):
 
 
 class Check(BaseModel, frozen=True):
-    """Validate a local show and its image assets without opening a window."""
+    """Validate a local show and its visual assets without opening a window."""
 
     score: tyro.conf.Positional[Path] = tyro.MISSING
 
@@ -55,8 +56,12 @@ def main() -> int:
             return 0
         app = QCoreApplication(['slyde'])
         try:
-            score, _ = prepare_show(command.score.absolute(), Event())
-            print(f'{score.title}: {len(score.body.items)} still images verified')
+            with closing(prepare_show(command.score.absolute(), Event())) as show:
+                count = len(show.score.body.items) - len(show.videos)
+                print(
+                    f'{show.score.title}: {count} still images verified, '
+                    f'{len(show.videos)} video slides verified'
+                )
         finally:
             app.quit()
         return 0

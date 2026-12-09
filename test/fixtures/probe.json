@@ -6,15 +6,40 @@
   "title": "Media probe",
   "timebase": {"name": "show", "rate": {"numerator": 1000}},
   "body": {
-    "assets": [{
-      "name": "red",
-      "encoding": "png",
-      "location": {"kind": "relative_file", "path": "probe.png"},
-      "content": {
-        "byte_length": 260,
-        "sha256": "6a9a63a4f4e01b9eee1b64c406e4403f033a14b41cb55bfcd8863bdc6067bb74"
+    "assets": [
+      {
+        "name": "red",
+        "encoding": "png",
+        "location": {"kind": "relative_file", "path": "probe.png"},
+        "content": {
+          "byte_length": 260,
+          "sha256": "6a9a63a4f4e01b9eee1b64c406e4403f033a14b41cb55bfcd8863bdc6067bb74"
+        }
+      },
+      {
+        "name": "clip",
+        "encoding": "mp4",
+        "location": {"kind": "relative_file", "path": "probe.mp4"},
+        "content": {
+          "byte_length": 34649,
+          "sha256": "c8fbcc4dffce810be80ca034d9a0da364517f4210f515a7166ba83ba687c266b"
+        }
       }
-    }],
-    "items": [{"name": "red", "asset": "red", "duration": 1000, "alt": "Red rectangle"}]
+    ],
+    "items": [
+      {"name": "red", "asset": "red", "duration": 1000, "alt": "Red rectangle"},
+      {
+        "name": "clip",
+        "asset": "clip",
+        "duration": 1000,
+        "alt": "Animated color bars",
+        "visual_kind": "video",
+        "source_start": 500,
+        "source_end": 1500
+      }
+    ],
+    "transitions": [
+      {"outgoing": "red", "incoming": "clip", "kind": "crossfade", "duration": 300}
+    ]
   }
 }

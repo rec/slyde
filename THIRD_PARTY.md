@@ -20,6 +20,9 @@ LGPLv3, and for notices from the bundled Python packages and Nuitka runtime.
   [OpenSSL sources](https://github.com/openssl/openssl/releases). See the
   interpreter versions recorded in `BUILD.json` and the accompanying license
   texts.
+- The Linux archive includes ICU 73 from the Qt distribution. See the
+  [ICU 73 sources](https://icu.unicode.org/download/73) and
+  [ICU license and notices](licenses/ICU-73.txt).
 
 ## Running with modified libraries
 

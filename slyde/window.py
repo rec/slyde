@@ -13,10 +13,13 @@ from .media import image_target, load_slide, prepare_show
 from .player import Player, State
 
 # isort: split
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QFileOpenEvent,
     QImage,
     QKeySequence,
     QPainter,
@@ -27,12 +30,23 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
 type WorkResult = tuple[SlideshowScore, dict[str, QImage]] | dict[str, QImage]
+
+
+class Application(QApplication):
+    file_opened = Signal(str)
+
+    def event(self, event: QEvent) -> bool:
+        if isinstance(event, QFileOpenEvent) and (path := event.url().toLocalFile()):
+            self.file_opened.emit(path)
+            return True
+        return super().event(event)
 
 
 class Surface(QWidget):
@@ -57,6 +71,8 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle('slyde')
         self.resize(960, 660)
+        self.setAcceptDrops(True)
+        self.settings = QSettings('slyde', 'slyde')
         self.player: Player | None = None
         self.path: Path | None = None
         self.images: dict[str, QImage] = {}
@@ -96,6 +112,9 @@ class Window(QMainWindow):
         tools.setMovable(False)
         self.addToolBar(tools)
         menu = self.menuBar().addMenu('Slideshow')
+        self.recent_menu = QMenu('Open Recent', self)
+        self.recent_menu.aboutToShow.connect(self._refresh_recent)
+        self.recent_menu.triggered.connect(self._open_recent)
         options: list[tuple[str, list[str], Callable[[], object]]] = [
             ('Open…', [], self.open_score),
             ('Play', [], self._play),
@@ -119,6 +138,8 @@ class Window(QMainWindow):
             action.setAutoRepeat(False)
             action.triggered.connect(callback)
             menu.addAction(action)
+            if name == 'Open…':
+                menu.addMenu(self.recent_menu)
             if name not in ('Leave fullscreen', 'Quit'):
                 tools.addAction(action)
 
@@ -128,6 +149,21 @@ class Window(QMainWindow):
         )
         if path:
             self.load(Path(path))
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile():
+            path = Path(urls[0].toLocalFile())
+            if path.suffix.lower() in ('.json', '.toml'):
+                event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile():
+            path = Path(urls[0].toLocalFile())
+            if path.suffix.lower() in ('.json', '.toml'):
+                self.load(path)
+                event.acceptProposedAction()
 
     def load(self, path: Path) -> None:
         self.timer.stop()
@@ -162,6 +198,27 @@ class Window(QMainWindow):
         if self.future is not None:
             self.future.cancel()
 
+    def _recent_paths(self) -> list[str]:
+        value = self.settings.value('recent', [])
+        if isinstance(value, list):
+            return [p for p in value if isinstance(p, str)]
+        if isinstance(value, str):
+            return [value]
+        return []
+
+    def _refresh_recent(self) -> None:
+        self.recent_menu.clear()
+        paths = self._recent_paths()
+        if not paths:
+            self.recent_menu.addAction('No recent shows').setEnabled(False)
+        for path in paths:
+            action = self.recent_menu.addAction(path.replace('&', '&&'))
+            action.setData(path)
+
+    def _open_recent(self, action: QAction) -> None:
+        if isinstance(path := action.data(), str):
+            self.load(Path(path))
+
     def _submit(self, work: Callable[[], WorkResult]) -> None:
         self.pending = work
         if self.future is None:
@@ -190,6 +247,10 @@ class Window(QMainWindow):
             if self.preparing:
                 score, self.images = result
                 self.player = Player(score)
+                if self.path is not None:
+                    path = str(self.path)
+                    recent = [p for p in self._recent_paths() if p != path]
+                    self.settings.setValue('recent', [path, *recent[:7]])
                 self.startup_failed = False
                 self.preparing = False
                 self.status.setText(f'{score.title} · Ready')
@@ -307,8 +368,9 @@ class Window(QMainWindow):
 
 
 def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:
-    app = QApplication(['slyde'])
+    app = Application(['slyde'])
     window = Window()
+    app.file_opened.connect(lambda path: window.load(Path(path)))
     if display is not None:
         screens = app.screens()
         if not 0 <= display < len(screens):
@@ -321,6 +383,11 @@ def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:
     if path is not None:
         window.load(path)
     else:
-        QTimer.singleShot(0, window.open_score)
+
+        def open_initial_score() -> None:
+            if window.path is None:
+                window.open_score()
+
+        QTimer.singleShot(0, open_initial_score)
     result = app.exec()
     return result or int(window.startup_failed)

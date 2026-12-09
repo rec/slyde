@@ -14,7 +14,8 @@ uv run --no-sync slyde
 Use the locked checkout for this milestone. It pins the uFor revision that
 provides the still-image evaluator.
 
-Open a JSON or TOML show and press **Play** when preparation completes. Use
+Open or drop a JSON or TOML show and press **Play** when preparation completes.
+The Slideshow menu also lists recently opened shows. Use
 Left/Right or Page Up/Page Down to navigate, H to toggle Hold, Space to
 pause/resume, B to toggle blackout, F for fullscreen, and Escape to leave
 fullscreen. Stop returns to Ready. Play starts a new run after completion.

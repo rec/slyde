@@ -7,8 +7,8 @@ from threading import Event
 from time import monotonic
 
 import pytest
-from PySide6.QtCore import QRectF
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QMimeData, QPoint, QRectF, QSettings, Qt, QUrl
+from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from ufor.slideshow import Fit
@@ -154,13 +154,36 @@ def test_window_prepares_without_output_until_play(
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication([])
     window = Window()
+    window.settings = QSettings(
+        str(show.with_name('preferences.ini')), QSettings.Format.IniFormat
+    )
     try:
         window.show()
-        window.load(show)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(show))])
+        enter = QDragEnterEvent(
+            QPoint(),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(window, enter)
+        assert enter.isAccepted()
+        drop = QDropEvent(
+            QPoint(),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(window, drop)
+        assert drop.isAccepted()
         deadline = monotonic() + 10
         while window.preparing and monotonic() < deadline:
             QTest.qWait(20)
         assert window.player is not None, window.status.text()
+        assert window.settings.value('recent') == [str(show)]
         assert window.surface.image is None
         actions = {a.text(): a for a in window.menuBar().actions()[0].menu().actions()}
         actions['Play'].trigger()

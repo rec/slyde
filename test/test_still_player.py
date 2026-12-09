@@ -328,6 +328,8 @@ def test_window_prepares_without_output_until_play(
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
     app = QApplication([])
     window = Window()
+    report = show.with_name('run.json')
+    window.run_output = report
     window.settings = QSettings(
         str(show.with_name('preferences.ini')), QSettings.Format.IniFormat
     )
@@ -397,6 +399,15 @@ def test_window_prepares_without_output_until_play(
         actions['Stop'].trigger()
         assert window.player.state == State.ready
         assert window.surface.image is None
+        exported = loads(report.read_text())
+        assert exported['termination'] == 'stopped'
+        observations = exported['observations']
+        assert any(
+            e['action'] == 'painted' and e['items'] == ['one'] for e in observations
+        )
+        assert any(e['action'] == 'blackout' and e['enabled'] for e in observations)
+        assert [e['ordinal'] for e in observations] == list(range(len(observations)))
+        assert exported['logical']['events'][-1]['item'] == 'two'
 
         surface = Surface()
         surface.resize(16, 8)

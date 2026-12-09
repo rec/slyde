@@ -3,6 +3,7 @@
 import sys
 from contextlib import closing
 from pathlib import Path
+from signal import SIGINT, signal
 from threading import Event
 
 import tyro
@@ -18,6 +19,7 @@ class Play(BaseModel, frozen=True):
     score: tyro.conf.Positional[Path] = tyro.MISSING
     fullscreen: bool = False
     display: int | None = None
+    run_output: Path | None = None
 
 
 class Check(BaseModel, frozen=True):
@@ -43,7 +45,9 @@ def main() -> int:
             return run_window(None, False, None)
         command = tyro.cli(Play | Check | Probe)
         if isinstance(command, Play):
-            return run_window(command.score, command.fullscreen, command.display)
+            return run_window(
+                command.score, command.fullscreen, command.display, command.run_output
+            )
         if isinstance(command, Probe):
             from PySide6.QtWidgets import QApplication
 
@@ -58,8 +62,12 @@ def main() -> int:
                 gui.quit()
             return 0
         app = QCoreApplication(['slyde'])
+        cancelled = Event()
+        previous = signal(SIGINT, lambda signum, frame: cancelled.set())
         try:
-            with closing(prepare_show(command.score.absolute(), Event())) as show:
+            with closing(prepare_show(command.score.absolute(), cancelled)) as show:
+                if cancelled.is_set():
+                    return 130
                 count = len(show.score.body.items) - len(show.videos)
                 accompaniment = (
                     'accompaniment verified' if show.audio else 'no accompaniment'
@@ -69,7 +77,12 @@ def main() -> int:
                     f'{len(show.videos)} video slides verified, '
                     f'{len(show.captions)} caption tracks verified, {accompaniment}'
                 )
+        except (OSError, ValueError):
+            if cancelled.is_set():
+                return 130
+            raise
         finally:
+            signal(SIGINT, previous)
             app.quit()
         return 0
     except (OSError, ValueError) as error:

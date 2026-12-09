@@ -38,6 +38,7 @@ class VideoDecoder(QObject):
         super().__init__(parent)
         self.source = source
         self.image: QImage | None = None
+        self.frame_start_us: int | None = None
         self.target_ms = int(source.start_us // 1000)
         self.running = False
         self.loaded = False
@@ -109,6 +110,7 @@ class VideoDecoder(QObject):
             return
         self.last_frame_end = max(self.last_frame_end, frame.endTime())
         self.image = image
+        self.frame_start_us = frame.startTime()
         self.load_timer.stop()
         if not self.running:
             self.player.pause()

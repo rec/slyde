@@ -61,10 +61,24 @@ accompaniment to the authored score position on each slide entry.
 Explicit Pause freezes every policy. A lost or changed output pauses the
 show before a device can be used again. [Qt PCM output](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia/QAudioSink.html)
 
-Run export is future work.
 The worker checks for cancellation between items and while waiting for video.
 An in-progress filesystem or native decoder call must return before shutdown
 can finish.
+
+## Run reports
+
+Use **Save Run…** to write a versioned JSON report for the current or most
+recent run. **Save Previous Run…** retains one earlier run. The report includes
+operator actions, logical navigation, and observations of frames painted onto
+the presentation surface. It records wall elapsed ticks separately from the
+playback clock, which pauses with the show. Video timestamps and processed
+audio positions are included when available on a painted observation.
+
+`slyde play SCORE --run-output PATH` saves the first run to the chosen path
+when the run ends. The report is published atomically beside its destination
+and cannot replace the source score. If saving fails, the report remains in
+memory for a retry. The report counts observations omitted after its limit.
+Exact replay of what reached a physical display or speaker is a later feature.
 
 ## Checks
 

@@ -5,6 +5,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
+from signal import SIGINT, signal
 from threading import Event
 
 from reccy.runtime.assets import AssetCacheError
@@ -19,6 +20,7 @@ from .media import (
     transform_visual,
 )
 from .player import ANIMATION_INTERVAL_MS, Player, State
+from .run_report import RunReport
 
 # isort: split
 from PySide6.QtCore import QEvent, QRectF, QSettings, Qt, QTimer, Signal
@@ -66,6 +68,8 @@ class Application(QApplication):
 
 
 class Surface(QWidget):
+    painted = Signal()
+
     def __init__(self) -> None:
         super().__init__()
         self.image: QImage | None = None
@@ -73,18 +77,19 @@ class Surface(QWidget):
         self.blackout = False
         self.transition: tuple[QImage, Fit, str, float] | None = None
         self.caption = ''
+        self.presented_items: tuple[str, ...] = ()
 
     def paintEvent(self, event: QPaintEvent) -> None:
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), Qt.GlobalColor.black)
-            if self.blackout:
-                return
-            viewport = QRectF(self.rect())
-            painter.save()
-            self._paint_visual(painter, viewport)
-            painter.restore()
-            if self.caption:
-                self._paint_caption(painter, viewport)
+            if not self.blackout:
+                viewport = QRectF(self.rect())
+                painter.save()
+                self._paint_visual(painter, viewport)
+                painter.restore()
+                if self.caption:
+                    self._paint_caption(painter, viewport)
+        self.painted.emit()
 
     def _paint_visual(self, painter: QPainter, viewport: QRectF) -> None:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -147,16 +152,24 @@ class Window(QMainWindow):
         self.images: dict[str, QImage] = {}
         self.decoders: dict[str, VideoDecoder] = {}
         self.audio: AudioOutput | None = None
+        self.report: RunReport | None = None
+        self.previous_report: RunReport | None = None
+        self.run_output: Path | None = None
+        self.last_presentation: tuple[object, ...] | None = None
         self.surface = Surface()
         self.surface.setAccessibleName('Current slide preview')
+        self.surface.painted.connect(lambda: self._observe_presentation(self.surface))
         self.next_surface = Surface()
         self.next_surface.setAccessibleName('Next slide preview')
         self.audience = Surface()
         self.audience.setWindowTitle('slyde presentation')
+        self.audience.painted.connect(lambda: self._observe_presentation(self.audience))
         self.output_screen: QScreen | None = None
         self.status = QLabel('Open a slideshow to begin.')
         self.description = QLabel()
-        for label in (self.status, self.description):
+        self.run_status = QLabel()
+        self.run_status.hide()
+        for label in (self.status, self.description, self.run_status):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
         center = QWidget()
@@ -168,6 +181,7 @@ class Window(QMainWindow):
         layout.addLayout(previews, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.description)
+        layout.addWidget(self.run_status)
         self.setCentralWidget(center)
 
         self.worker = ThreadPoolExecutor(
@@ -234,6 +248,12 @@ class Window(QMainWindow):
             ('Fullscreen', ['F'], self._fullscreen),
             ('Leave fullscreen', ['Esc'], self.audience.hide),
             ('Stop', [], self._stop),
+            ('Save Run…', [], lambda: self._choose_run_output(self.report)),
+            (
+                'Save Previous Run…',
+                [],
+                lambda: self._choose_run_output(self.previous_report),
+            ),
             ('Quit', [], self.close),
         ]
         for name, keys, callback in options:
@@ -261,7 +281,7 @@ class Window(QMainWindow):
                 menu.addMenu(self.recent_menu)
             elif name == 'Next':
                 menu.addMenu(self.cue_menu)
-            if name not in ('Leave fullscreen', 'Quit'):
+            if name not in ('Leave fullscreen', 'Quit', 'Save Previous Run…'):
                 tools.addAction(action)
 
     def open_score(self) -> None:
@@ -288,6 +308,8 @@ class Window(QMainWindow):
 
     def load(self, path: Path) -> None:
         self.timer.stop()
+        self._stop_audio()
+        self._finish_report('replaced')
         self._cancel()
         self._release_show()
         self.player = None
@@ -316,6 +338,12 @@ class Window(QMainWindow):
         self._submit(lambda: prepare_show(path.absolute(), token))
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._stop_audio()
+        if not self._finish_report('closed'):
+            if self.player is not None and self.player.state == State.playing:
+                self._pause()
+            event.ignore()
+            return
         self.closing = True
         self.audience.close()
         if self.player is not None:
@@ -428,16 +456,36 @@ class Window(QMainWindow):
         ):
             self.status.setText('Select an audio output before playing this show.')
             return
+        if (
+            self.player is not None
+            and self.path is not None
+            and self.player.state in (State.ready, State.finished)
+        ):
+            self.previous_report = self.report
+            self.report = RunReport(self.player.score, self.path)
+            self.last_presentation = None
+            self.run_status.hide()
+            self.report.record('play', 0)
         self._operate(Player.play)
 
     def _move(self, action: PlaybackAction, cue: str | None = None) -> None:
-        self._operate(lambda player: player.move(action, cue))
+        def move(player: Player) -> None:
+            if player.state in (State.playing, State.paused):
+                player.move(action, cue)
+                self._record(action.value, **({'cue': cue} if cue is not None else {}))
+
+        self._operate(move)
 
     def _cue(self, action: QAction) -> None:
         if isinstance(cue := action.data(), str):
             self._move(PlaybackAction.cue, cue)
 
     def _pause(self) -> None:
+        if self.player is not None:
+            if self.player.state == State.playing:
+                self._record('pause')
+            elif self.player.state == State.paused:
+                self._record('resume')
         self._operate(Player.toggle_pause)
 
     def _wake(self) -> None:
@@ -453,9 +501,11 @@ class Window(QMainWindow):
             self._failure(error)
 
     def _stop(self) -> None:
+        self._record('stop')
+        self._stop_audio()
+        self._finish_report('stopped')
         self._cancel()
         self._stop_decoders()
-        self._stop_audio()
         self.timer.stop()
         self.preparing = False
         if self.player is not None:
@@ -469,6 +519,7 @@ class Window(QMainWindow):
     def _blackout(self) -> None:
         self.surface.blackout = not self.surface.blackout
         self.audience.blackout = self.surface.blackout
+        self._record('blackout', enabled=self.surface.blackout)
         self.surface.update()
         self.audience.update()
         self._refresh()
@@ -503,6 +554,7 @@ class Window(QMainWindow):
             self._fullscreen()
 
     def _select_caption(self, index: int) -> None:
+        self._record('caption-track', label=self.caption_tracks.currentText())
         self._refresh()
 
     def _list_audio_devices(self, *, default: bool = False) -> bool:
@@ -535,6 +587,7 @@ class Window(QMainWindow):
     def _pause_for_device_change(self, message: str) -> None:
         player = self.player
         if player is not None and player.state == State.playing:
+            self._record('audio-output-change', detail=message)
             self._operate(Player.toggle_pause)
             self._stop_audio()
             self.status.setText(message)
@@ -621,20 +674,112 @@ class Window(QMainWindow):
             ):
                 self._pause()
             if presented:
+                self._record('display-loss')
                 self.status.setText('Audience display disconnected. Select a display.')
         self._refresh_displays(removed=screen)
 
     def _failure(self, error: Exception) -> None:
+        self._record('failure', detail=str(error))
+        self._stop_audio()
+        self._finish_report('failed')
         if self.preparing:
             self.startup_failed = True
         self.preparing = False
         self.loading = None
         self.timer.stop()
         self._stop_decoders()
-        self._stop_audio()
         if self.player is not None:
             self.player.state = State.failed
         self.status.setText(f'Failed · {error}')
+
+    def _record(self, action: str, **facts: object) -> None:
+        if self.report is not None and self.player is not None:
+            self.report.record(action, self.player.tick, **facts)
+
+    def _observe_presentation(self, surface: Surface) -> None:
+        if (
+            self.report is None
+            or self.report.termination is not None
+            or not surface.isVisible()
+            or (surface is self.audience) != self.audience.isVisible()
+        ):
+            return
+        items = surface.presented_items if not surface.blackout else ()
+        caption = surface.caption if not surface.blackout else ''
+        video = {
+            n: decoder.frame_start_us
+            for n in items
+            if (decoder := self.decoders.get(n)) is not None
+            and decoder.frame_start_us is not None
+        }
+        signature = (
+            items,
+            caption,
+            surface.blackout,
+            surface is self.audience,
+            tuple(video),
+        )
+        if signature == self.last_presentation:
+            return
+        self.last_presentation = signature
+        position = self.audio.position_us if self.audio is not None else None
+        self._record(
+            'painted',
+            surface='audience' if surface is self.audience else 'operator',
+            items=list(items),
+            caption=caption or None,
+            blackout=surface.blackout,
+            video_pts_us=video,
+            audio_range_us=int(position) if position is not None else None,
+        )
+
+    def _finish_report(self, reason: str) -> bool:
+        if (
+            self.report is None
+            or self.report.termination is not None
+            or self.player is None
+        ):
+            return True
+        playback = self.player.playback
+        self.report.finish(
+            reason, self.player.tick, playback.run if playback is not None else None
+        )
+        if self.run_output is None:
+            return True
+        path = self.run_output
+        self.run_output = None
+        return self._save_report(self.report, path)
+
+    def _choose_run_output(self, report: RunReport | None) -> None:
+        if report is None:
+            self.run_status.setText('No run has been recorded.')
+            self.run_status.show()
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            'Save run report',
+            f'{report.score.name}.slyde-run.json',
+            'JSON (*.json)',
+        )
+        if path:
+            self._save_report(report, Path(path))
+
+    def _save_report(self, report: RunReport, path: Path) -> bool:
+        playback = (
+            self.player.playback
+            if self.player is not None and report is self.report
+            else None
+        )
+        self.run_status.show()
+        try:
+            report.save(path, playback.run if playback is not None else None)
+        except (OSError, ValueError) as error:
+            self.run_status.setText(
+                f'Run report retained in memory. Could not save {path.name}: {error}'
+            )
+            return False
+        self.run_status.setText(f'Run report saved to {path.name}.')
+        return True
 
     def _stop_decoders(self) -> None:
         for decoder in self.decoders.values():
@@ -716,6 +861,7 @@ class Window(QMainWindow):
         self.timer.stop()
         if current is None:
             self._stop_decoders()
+            self._finish_report('finished')
             self._stop_audio()
             self._set_caption('')
             self.status.setText(f'{player.score.title} · Finished')
@@ -762,6 +908,21 @@ class Window(QMainWindow):
         self.audience.image = self.surface.image
         self.audience.fit = self.surface.fit
         self.audience.transition = self.surface.transition
+        presented = []
+        transition_progress = (
+            self.surface.transition[-1] if self.surface.transition else None
+        )
+        if (
+            transition_progress is not None
+            and transition_progress < 1
+            and outgoing is not None
+        ):
+            presented.append(outgoing.name)
+        if self.surface.image is not None and (
+            transition_progress is None or transition_progress > 0
+        ):
+            presented.append(current)
+        self.surface.presented_items = self.audience.presented_items = tuple(presented)
         self.audience.update()
         missing = next(
             (
@@ -814,9 +975,15 @@ def _discard_preparation(future: Future[WorkResult]) -> None:
             result.close()
 
 
-def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:
+def run_window(
+    path: Path | None,
+    fullscreen: bool,
+    display: int | None,
+    run_output: Path | None = None,
+) -> int:
     app = Application(['slyde'])
     window = Window()
+    window.run_output = run_output.absolute() if run_output is not None else None
     app.file_opened.connect(lambda path: window.load(Path(path)))
     if display is not None:
         screens = app.screens()
@@ -840,5 +1007,20 @@ def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:
                 window.open_score()
 
         QTimer.singleShot(0, open_initial_score)
-    result = app.exec()
-    return result or int(window.startup_failed)
+    interrupted = False
+
+    def quit_on_interrupt(signum: int, frame: object) -> None:
+        nonlocal interrupted
+        interrupted = True
+        QTimer.singleShot(0, window.close)
+
+    previous = signal(SIGINT, quit_on_interrupt)
+    heartbeat = QTimer(window)
+    heartbeat.timeout.connect(lambda: None)
+    heartbeat.start(100)
+    try:
+        result = app.exec()
+    finally:
+        heartbeat.stop()
+        signal(SIGINT, previous)
+    return result or (130 if interrupted else int(window.startup_failed))

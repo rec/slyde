@@ -23,6 +23,9 @@ LGPLv3, and for notices from the bundled Python packages and Nuitka runtime.
 - The Linux archive includes ICU 73 from the Qt distribution. See the
   [ICU 73 sources](https://icu.unicode.org/download/73) and
   [ICU license and notices](licenses/ICU-73.txt).
+- The Windows CPython build includes libffi 3.4.4. See the
+  [libffi sources](https://github.com/libffi/libffi/releases/tag/v3.4.4) and
+  [libffi license](licenses/libffi-3.4.4.txt).
 
 ## Running with modified libraries
 

@@ -150,7 +150,9 @@ def main() -> int:
         with candidate.open('rb') as file:
             digest = file_digest(file, 'sha256').hexdigest()
         temporary_sum = workspace / checksum.name
-        temporary_sum.write_text(f'{digest}  {archive.name}\n', encoding='utf-8')
+        temporary_sum.write_text(
+            f'{digest}  {archive.name}\n', encoding='utf-8', newline='\n'
+        )
         candidate.replace(archive)
         temporary_sum.replace(checksum)
     print(f'Verified candidate {archive}')

@@ -1,4 +1,5 @@
 import os
+from contextlib import closing
 from errno import ENXIO
 from pathlib import Path
 from shutil import which
@@ -7,6 +8,22 @@ from subprocess import DEVNULL, Popen
 from time import monotonic, sleep
 
 import pytest
+
+from slyde.preparation import Preparation
+
+
+def test_preparation_retains_video_and_accompaniment_together() -> None:
+    score = Path(__file__).parent / 'fixtures' / 'probe.json'
+    with closing(Preparation(score, None)) as preparation:
+        preparation.process.wait(timeout=30)
+        with closing(preparation.take_show()) as show:
+            assert show.audio is not None
+            audio_path = show.audio.pcm.path
+            video_path = show.videos['clip'].path
+            assert audio_path.is_file()
+            assert video_path.is_file()
+    assert not audio_path.exists()
+    assert not video_path.exists()
 
 
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='requires POSIX named pipes')

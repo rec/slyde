@@ -3,7 +3,7 @@
 from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 
 from reccy.runtime.assets import (
     AssetStore,
@@ -58,7 +58,9 @@ def verified_asset_path(
         asset.location.model_dump(mode='json'), {'root': str(root)}, expected, {}
     )
     directory_scope = (
-        nullcontext(str(storage))
+        # Windows serializes leases within a store. Each retained snapshot
+        # gets a private store owned by the show workspace.
+        nullcontext(mkdtemp(prefix='asset-', dir=storage))
         if storage is not None
         else TemporaryDirectory(prefix='slyde-asset-', dir=scratch)
     )

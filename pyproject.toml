@@ -36,7 +36,7 @@ title = "slyde"
 input_file = "slyde_app.py"
 exec_directory = "dist"
 mode = "standalone"
-extra_args = "--noinclude-qt-translations --jobs=2"
+extra_args = "--noinclude-qt-translations --jobs=2 --assume-yes-for-downloads"
 
 [tool.ruff]
 target-version = "py313"

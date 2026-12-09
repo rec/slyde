@@ -13,6 +13,7 @@ from PySide6.QtMultimedia import (
     QVideoSink,
 )
 
+from .video import video_duration_ms
 from .window import Surface
 
 
@@ -90,6 +91,8 @@ def check_backend(still: Path, video: Path, audio: Path) -> str:
             lambda: all(p.duration() >= 1_800 and p.isSeekable() for p, _ in sources),
             'load and seek support',
         )
+        video_duration_ms(first)
+        video_duration_ms(second)
         first.setPosition(600)
         second.setPosition(1_200)
         for player, _ in sources:

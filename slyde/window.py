@@ -7,7 +7,7 @@ from threading import Event
 
 from reccy.runtime.assets import AssetCacheError
 from ufor.slideshow import Fit, SlideshowScore
-from ufor.slideshow_playback import StillAction
+from ufor.slideshow_playback import PlaybackAction
 
 from .media import image_target, load_slide, prepare_show
 from .player import Player, State
@@ -58,15 +58,46 @@ class Surface(QWidget):
         self.image: QImage | None = None
         self.fit = Fit.contain
         self.blackout = False
+        self.transition: tuple[QImage, Fit, str, float] | None = None
 
     def paintEvent(self, event: QPaintEvent) -> None:
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), Qt.GlobalColor.black)
-            if self.image is not None and not self.blackout:
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                painter.drawImage(
-                    image_target(self.image, QRectF(self.rect()), self.fit), self.image
+            if self.blackout:
+                return
+            viewport = QRectF(self.rect())
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            if self.transition is None:
+                if self.image is not None:
+                    painter.drawImage(
+                        image_target(self.image, viewport, self.fit), self.image
+                    )
+                return
+            outgoing, fit, effect, progress = self.transition
+            painter.drawImage(image_target(outgoing, viewport, fit), outgoing)
+            if self.image is None or progress <= 0:
+                return
+            if effect == 'wipe':
+                viewport_clip = QRectF(
+                    0, 0, viewport.width() * progress, viewport.height()
                 )
+                painter.setClipRect(viewport_clip)
+                painter.fillRect(viewport, Qt.GlobalColor.black)
+                painter.drawImage(
+                    image_target(self.image, viewport, self.fit), self.image
+                )
+            else:
+                ratio = self.devicePixelRatioF()
+                layer = QImage(self.size() * ratio, QImage.Format.Format_RGB32)
+                layer.setDevicePixelRatio(ratio)
+                layer.fill(Qt.GlobalColor.black)
+                with QPainter(layer) as fill:
+                    fill.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                    fill.drawImage(
+                        image_target(self.image, viewport, self.fit), self.image
+                    )
+                painter.setOpacity(progress)
+                painter.drawImage(0, 0, layer)
 
 
 class Window(QMainWindow):
@@ -118,6 +149,7 @@ class Window(QMainWindow):
         self.poller.timeout.connect(self._receive)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._wake)
 
         tools = QToolBar('Slideshow')
@@ -137,12 +169,15 @@ class Window(QMainWindow):
         self.recent_menu = QMenu('Open Recent', self)
         self.recent_menu.aboutToShow.connect(self._refresh_recent)
         self.recent_menu.triggered.connect(self._open_recent)
+        self.cue_menu = QMenu('Cues', self)
+        self.cue_menu.setEnabled(False)
+        self.cue_menu.triggered.connect(self._cue)
         options: list[tuple[str, list[str], Callable[[], object]]] = [
             ('Open…', [], self.open_score),
             ('Play', [], self._play),
-            ('Back', ['Left', 'PgUp'], lambda: self._move(StillAction.back)),
-            ('Next', ['Right', 'PgDown'], lambda: self._move(StillAction.next)),
-            ('Hold', ['H'], lambda: self._move(StillAction.hold)),
+            ('Back', ['Left', 'PgUp'], lambda: self._move(PlaybackAction.back)),
+            ('Next', ['Right', 'PgDown'], lambda: self._move(PlaybackAction.next)),
+            ('Hold', ['H'], lambda: self._move(PlaybackAction.hold)),
             ('Pause / Resume', ['Space'], self._pause),
             ('Blackout', ['B'], self._blackout),
             ('Fullscreen', ['F'], self._fullscreen),
@@ -173,6 +208,8 @@ class Window(QMainWindow):
                 self.audience.addAction(action)
             if name == 'Open…':
                 menu.addMenu(self.recent_menu)
+            elif name == 'Next':
+                menu.addMenu(self.cue_menu)
             if name not in ('Leave fullscreen', 'Quit'):
                 tools.addAction(action)
 
@@ -205,13 +242,17 @@ class Window(QMainWindow):
         self.path = path.absolute()
         self.images.clear()
         self.surface.image = None
+        self.surface.transition = None
         self.surface.setAccessibleName('')
         self.surface.update()
         self.next_surface.image = None
         self.next_surface.update()
         self.audience.image = None
+        self.audience.transition = None
         self.audience.update()
         self.description.clear()
+        self.cue_menu.clear()
+        self.cue_menu.setEnabled(False)
         self.status.setText(f'Preparing {path.name}…')
         self.preparing = True
         token = self.cancelled
@@ -285,6 +326,12 @@ class Window(QMainWindow):
             if self.preparing:
                 score, self.images = result
                 self.player = Player(score)
+                cues = dict.fromkeys(
+                    s.cue for s in score.body.items if s.cue is not None
+                )
+                for cue in cues:
+                    self.cue_menu.addAction(cue.replace('&', '&&')).setData(cue)
+                self.cue_menu.setEnabled(bool(cues))
                 if self.path is not None:
                     path = str(self.path)
                     recent = [p for p in self._recent_paths() if p != path]
@@ -304,8 +351,12 @@ class Window(QMainWindow):
     def _play(self) -> None:
         self._operate(Player.play)
 
-    def _move(self, action: StillAction) -> None:
-        self._operate(lambda player: player.move(action))
+    def _move(self, action: PlaybackAction, cue: str | None = None) -> None:
+        self._operate(lambda player: player.move(action, cue))
+
+    def _cue(self, action: QAction) -> None:
+        if isinstance(cue := action.data(), str):
+            self._move(PlaybackAction.cue, cue)
 
     def _pause(self) -> None:
         self._operate(Player.toggle_pause)
@@ -411,12 +462,25 @@ class Window(QMainWindow):
         items = player.score.body.items
         index = next(i for i, s in enumerate(items) if s.name == current)
         slide = items[index]
-        following = items[index + 1].name if index + 1 < len(items) else None
-        self.images = {
-            n: image for n, image in self.images.items() if n in (current, following)
-        }
+        upcoming = items[index + 1] if index + 1 < len(items) else None
+        transition = playback.transition if playback is not None else None
+        outgoing = items[index - 1] if transition is not None else None
+        needed = [slide]
+        if outgoing is not None:
+            needed.append(outgoing)
+        if upcoming is not None:
+            needed.append(upcoming)
+        names = {s.name for s in needed}
+        self.images = {n: image for n, image in self.images.items() if n in names}
         image = self.images.get(current)
-        upcoming = items[index + 1] if following is not None else None
+        self.surface.transition = None
+        if (
+            transition is not None
+            and outgoing is not None
+            and (prior := self.images.get(outgoing.name)) is not None
+            and (progress := player.transition_progress) is not None
+        ):
+            self.surface.transition = (prior, outgoing.fit, transition.kind, progress)
         self.next_surface.image = self.images.get(upcoming.name) if upcoming else None
         if upcoming is not None:
             self.next_surface.fit = upcoming.fit
@@ -432,10 +496,9 @@ class Window(QMainWindow):
             self.surface.update()
         self.audience.image = self.surface.image
         self.audience.fit = self.surface.fit
+        self.audience.transition = self.surface.transition
         self.audience.update()
-        missing = next(
-            (s for s in items[index : index + 2] if s.name not in self.images), None
-        )
+        missing = next((s for s in needed if s.name not in self.images), None)
         if missing is not None and self.loading != missing.name:
             self._cancel()
             self.loading = missing.name
@@ -443,6 +506,8 @@ class Window(QMainWindow):
             root = self.path.parent
             self._submit(lambda: {missing.name: load_slide(root, asset, missing)})
         mode = (slide.advance or player.score.body.default_advance).value
+        if slide.cue is not None:
+            mode = f'{mode} {slide.cue}'
         held = ' · Hold' if playback is not None and playback.held else ''
         black = ' · Blackout' if self.surface.blackout else ''
         self.status.setText(

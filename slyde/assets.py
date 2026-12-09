@@ -16,7 +16,7 @@ from reccy.runtime.file_assets import open_file_asset
 from ufor.assets import Asset, RelativeFileLocation
 from ufor.codec import parse_score
 from ufor.slideshow import SlideshowScore
-from ufor.slideshow_playback import evaluate_still_run
+from ufor.slideshow_playback import evaluate_slideshow
 
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_SCORE_BYTES = 16 * 1024 * 1024
@@ -33,7 +33,7 @@ def read_show(path: Path) -> SlideshowScore:
     score = parse_score(data.decode('utf-8'), 'json' if suffix == '.json' else 'toml')
     if not isinstance(score, SlideshowScore):
         raise ValueError('Expected a uFor slideshow score')
-    evaluate_still_run(score.body, [], 0)
+    evaluate_slideshow(score.body, [], 0)
     return score
 
 

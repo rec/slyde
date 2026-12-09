@@ -12,12 +12,12 @@ from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtWidgets import QApplication
 from reccy.runtime.assets import MediaKind
 from ufor.slideshow import Fit
-from ufor.slideshow_playback import StillAction
+from ufor.slideshow_playback import PlaybackAction
 
 from slyde.assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
 from slyde.media import image_target, prepare_show
 from slyde.player import Player, State
-from slyde.window import Window
+from slyde.window import Surface, Window
 
 
 class Clock:
@@ -221,6 +221,23 @@ def test_window_prepares_without_output_until_play(
         actions['Stop'].trigger()
         assert window.player.state == State.ready
         assert window.surface.image is None
+
+        surface = Surface()
+        surface.resize(16, 8)
+        red = QImage(16, 8, QImage.Format.Format_RGB32)
+        blue = QImage(16, 8, QImage.Format.Format_RGB32)
+        red.fill(QColor('red'))
+        blue.fill(QColor('blue'))
+        surface.image = blue
+        surface.transition = (red, Fit.contain, 'crossfade', 0.5)
+        mixed = surface.grab().toImage().pixelColor(8, 4)
+        assert 126 <= mixed.red() <= 129
+        assert 126 <= mixed.blue() <= 129
+        surface.transition = (red, Fit.contain, 'wipe', 0.5)
+        wiped = surface.grab().toImage()
+        assert wiped.pixelColor(2, 4) == QColor('blue')
+        assert wiped.pixelColor(14, 4) == QColor('red')
+        surface.close()
     finally:
         window.close()
         app.shutdown()
@@ -243,7 +260,7 @@ def test_late_wake_keeps_uFor_deadline_and_manual_item_waits(show: Path) -> None
     assert player.playback.item == 'two'
     assert player.playback.run.events[-1].tick == 2
     assert player.delay_ms() is None
-    player.move(StillAction.next)
+    player.move(PlaybackAction.next)
     assert player.playback is not None
     assert player.playback.deadline == 11
 
@@ -256,7 +273,7 @@ def test_next_takes_priority_over_automatic_advance_at_the_same_tick(
     player.play()
     clock.nanoseconds = 200_000_000
     player.wake()
-    player.move(StillAction.next)
+    player.move(PlaybackAction.next)
     assert player.playback is not None
     assert player.playback.item == 'two'
     assert player.playback.run.events[-2].detail == 'next'
@@ -273,10 +290,35 @@ def test_pause_freezes_clock_and_hold_preserves_the_remaining_duration(
     clock.nanoseconds = 1_000_000_000
     assert player.state == State.paused
     assert player.tick == 1
-    player.move(StillAction.hold)
+    player.move(PlaybackAction.hold)
     player.toggle_pause()
     assert player.delay_ms() is None
     clock.nanoseconds = 1_400_000_000
-    player.move(StillAction.hold)
+    player.move(PlaybackAction.hold)
     assert player.playback is not None
     assert player.playback.deadline == 6
+
+
+def test_timed_transition_progresses_between_ticks_and_cue_cuts(show: Path) -> None:
+    document = loads(show.read_text())
+    items = document['body']['items']
+    items[0]['duration'] = 10
+    items[1].update(advance='cue', cue='go', duration=8)
+    document['body']['transitions'] = [
+        {'outgoing': 'one', 'incoming': 'two', 'kind': 'crossfade', 'duration': 4}
+    ]
+    show.write_text(dumps(document))
+    clock = Clock()
+    player = Player(read_show(show), clock)
+    player.play()
+    clock.nanoseconds = 650_000_000
+    player.wake()
+    assert player.transition_progress is None
+    clock.nanoseconds = 750_000_000
+    player.wake()
+    assert player.transition_progress == 0.375
+    assert player.delay_ms() == 16
+    player.move(PlaybackAction.cue, 'go')
+    assert player.playback is not None
+    assert player.playback.item == 'three'
+    assert player.transition_progress is None

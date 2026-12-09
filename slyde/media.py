@@ -6,7 +6,7 @@ from threading import Event
 
 from reccy.runtime.assets import AssetCacheError, MediaKind
 from ufor.assets import Asset
-from ufor.slideshow import Fit, Slide, SlideshowScore
+from ufor.slideshow import Fit, Slide, SlideshowScore, VisualKind
 
 from .assets import MAX_IMAGE_BYTES, read_show, verified_asset_path
 
@@ -23,11 +23,15 @@ def prepare_show(
     path: Path, cancelled: Event
 ) -> tuple[SlideshowScore, dict[str, QImage]]:
     score = read_show(path)
+    if score.body.accompaniment is not None or score.body.captions:
+        raise ValueError('This player cannot prepare accompaniment or captions yet')
     images: dict[str, QImage] = {}
     assets = {a.name: a for a in score.body.assets}
     for index, slide in enumerate(score.body.items):
         if cancelled.is_set():
             break
+        if slide.visual_kind == VisualKind.video:
+            raise ValueError(f'{slide.name}: this player cannot prepare video yet')
         image = load_slide(path.parent, assets[slide.asset], slide)
         if index < 2:
             images[slide.name] = image

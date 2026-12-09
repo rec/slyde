@@ -1,19 +1,21 @@
-"""Clock and navigation for one prepared still show."""
+"""Clock and navigation for one prepared slideshow."""
 
 from collections.abc import Callable
 from enum import StrEnum, auto
+from fractions import Fraction
 from time import monotonic_ns
 
 from ufor.slideshow import SlideshowScore
 from ufor.slideshow_playback import (
-    StillAction,
-    StillCommand,
-    StillPlayback,
-    evaluate_still_run,
+    PlaybackAction,
+    PlaybackCommand,
+    SlideshowPlayback,
+    evaluate_slideshow,
 )
 
 NANOSECONDS = 1_000_000_000
 MAX_COMMANDS = 10_000
+ANIMATION_INTERVAL_MS = 16
 
 
 class State(StrEnum):
@@ -31,16 +33,25 @@ class Player:
     ) -> None:
         self.score = score
         self.state = State.ready
-        self.playback: StillPlayback | None = None
+        self.playback: SlideshowPlayback | None = None
         self._clock = clock
         self._started = 0
         self._elapsed = 0
-        self._commands: list[StillCommand] = []
+        self._through = 0
+        self._commands: list[PlaybackCommand] = []
 
     @property
     def tick(self) -> int:
-        rate = self.score.timebase.rate
-        return self._elapsed_ns() * rate.numerator // (rate.denominator * NANOSECONDS)
+        return int(self._exact_tick())
+
+    @property
+    def transition_progress(self) -> float | None:
+        if self.playback is None or (transition := self.playback.transition) is None:
+            return None
+        elapsed = Fraction(transition.elapsed)
+        if not self.playback.held:
+            elapsed += max(0, self._exact_tick() - self._through)
+        return float(min(elapsed / transition.duration, 1))
 
     def play(self) -> None:
         if self.state in (State.ready, State.finished):
@@ -53,6 +64,7 @@ class Player:
         if self.state != State.closing:
             self.state = State.ready
             self._elapsed = 0
+            self._through = 0
             self._commands.clear()
             self.playback = None
 
@@ -65,36 +77,47 @@ class Player:
             self._started = self._clock()
             self.state = State.playing
 
-    def move(self, action: StillAction) -> None:
+    def move(self, action: PlaybackAction, cue: str | None = None) -> None:
         if self.state in (State.playing, State.paused):
             if len(self._commands) >= MAX_COMMANDS:
                 raise ValueError('This run reached the navigation command limit')
             tick = self.tick
-            self._commands.append(StillCommand(action=action, tick=tick))
+            self._commands.append(PlaybackCommand(action=action, tick=tick, cue=cue))
             self._evaluate(tick)
 
     def wake(self) -> None:
-        if self.state == State.playing:
-            # Keep the current tick open for operator commands at its deadline.
-            through = self.tick - 1
-            if (
-                self.playback
-                and self.playback.deadline is not None
-                and through >= self.playback.deadline
-            ):
+        if self.state == State.playing and self.playback is not None:
+            through = self.tick
+            # Keep an automatic deadline at the current tick open to commands.
+            if self.playback.deadline is not None and through >= self.playback.deadline:
+                through -= 1
+            boundary = self.playback.next_boundary
+            if boundary is not None and through >= boundary:
                 self._evaluate(through)
 
     def delay_ms(self) -> int | None:
-        if (
-            self.state != State.playing
-            or self.playback is None
-            or self.playback.deadline is None
-        ):
+        if self.state != State.playing or self.playback is None:
             return None
+        boundary = self.playback.next_boundary
+        if boundary is None:
+            return None
+        if boundary == self.playback.deadline:
+            boundary += 1
         rate = self.score.timebase.rate
-        numerator = (self.playback.deadline + 1) * rate.denominator * NANOSECONDS
+        numerator = boundary * rate.denominator * NANOSECONDS
         target_ns = -(-numerator // rate.numerator)
-        return max(1, -(-(target_ns - self._elapsed_ns()) // 1_000_000))
+        delay = max(1, -(-(target_ns - self._elapsed_ns()) // 1_000_000))
+        return (
+            min(delay, ANIMATION_INTERVAL_MS)
+            if self.playback.transition is not None and not self.playback.held
+            else delay
+        )
+
+    def _exact_tick(self) -> Fraction:
+        rate = self.score.timebase.rate
+        return Fraction(
+            self._elapsed_ns() * rate.numerator, rate.denominator * NANOSECONDS
+        )
 
     def _elapsed_ns(self) -> int:
         if self.state == State.playing:
@@ -102,7 +125,8 @@ class Player:
         return self._elapsed
 
     def _evaluate(self, through: int) -> None:
-        self.playback = evaluate_still_run(self.score.body, self._commands, through)
+        self.playback = evaluate_slideshow(self.score.body, self._commands, through)
+        self._through = through
         if self.playback.item is None:
             self._elapsed = self._elapsed_ns()
             self.state = State.finished

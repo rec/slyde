@@ -9,5 +9,5 @@ ffmpeg -n -f lavfi -i color=c=red:size=128x72 -frames:v 1 -threads 1 test/fixtur
 ```
 
 The probe plays no audio through system speakers. It counts decoded audio frames.
-After regenerating the PNG or MP4, update its byte length and SHA-256 in
+After regenerating a fixture, update its byte length and SHA-256 in
 `probe.json`.

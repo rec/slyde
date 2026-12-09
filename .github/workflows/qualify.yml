@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 libpulse0 libva-drm2 libva-x11-2
+          sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 libpulse0 libva-drm2 libva-x11-2 pulseaudio pulseaudio-utils
       - name: Set up the MSVC tools
         if: runner.os == 'Windows' && inputs.bundle
         shell: pwsh
@@ -49,7 +49,15 @@ jobs:
       - name: Run source tests
         run: uv run --no-sync pytest -q
       - name: Probe the installed backend
+        if: runner.os != 'Linux'
         run: uv run --no-sync slyde probe test/fixtures/probe.png test/fixtures/probe.mp4 test/fixtures/probe.wav
+      - name: Probe the installed backend and PCM output
+        if: runner.os == 'Linux'
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=slyde_probe rate=48000 channels=2
+          pactl set-default-sink slyde_probe
+          uv run --no-sync slyde probe test/fixtures/probe.png test/fixtures/probe.mp4 test/fixtures/probe.wav --audio-output
       - name: Build the standalone bundle
         if: inputs.bundle
         run: uv run --no-sync python scripts/build_bundle.py

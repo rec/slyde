@@ -1,19 +1,24 @@
 """Exercise the Qt media backend with known local fixtures."""
 
 from collections.abc import Callable
+from contextlib import closing
+from fractions import Fraction
 from pathlib import Path
+from time import monotonic_ns
 
 from PySide6.QtCore import QEventLoop, QTimer, QUrl
 from PySide6.QtGui import QImageReader
 from PySide6.QtMultimedia import (
     QAudioBuffer,
     QAudioBufferOutput,
+    QMediaDevices,
     QMediaPlayer,
     QVideoFrame,
     QVideoSink,
 )
 
-from .audio import inspect_pcm
+from .audio import AudioOutput, inspect_pcm, prepare_pcm
+from .player import AudioPosition
 from .video import video_duration_ms
 from .window import Surface
 
@@ -119,3 +124,45 @@ def check_backend(still: Path, video: Path, audio: Path) -> str:
         for player, _ in sources:
             player.stop()
             player.setSource(QUrl())
+
+
+def check_audio_output(path: Path) -> str:
+    """Exercise the production PCM writer through Qt with system output muted."""
+    device = QMediaDevices.defaultAudioOutput()
+    if device.isNull():
+        raise ValueError('No default audio output is available')
+    source = prepare_pcm(path, Fraction(0), Fraction(1_000_000))
+    with closing(AudioOutput(source, device)) as output:
+        output.sink.setVolume(0.0)
+        loop = QEventLoop()
+        timer = QTimer()
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
+        started = monotonic_ns()
+        problem = None
+
+        def pump() -> None:
+            nonlocal problem
+            try:
+                time = Fraction(monotonic_ns() - started, 1_000)
+                output.synchronize(AudioPosition(time, None, True))
+                if output.ended:
+                    loop.quit()
+            except (OSError, ValueError) as error:
+                problem = error
+                loop.quit()
+
+        timer.timeout.connect(pump)
+        timer.start(10)
+        deadline.start(5_000)
+        pump()
+        if problem is None:
+            loop.exec()
+        timer.stop()
+        deadline.stop()
+        if problem is not None:
+            raise problem
+        if not output.ended or (output.position_us or 0) < 950_000:
+            raise ValueError('Audio output did not process the one-second PCM range')
+    return f'Qt PCM output processed one second on {device.description()}'

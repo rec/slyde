@@ -21,7 +21,7 @@ class Play(BaseModel, frozen=True):
 
 
 class Check(BaseModel, frozen=True):
-    """Validate a local show and its visual assets without opening a window."""
+    """Validate a local show and its media without opening a window."""
 
     score: tyro.conf.Positional[Path] = tyro.MISSING
 
@@ -32,6 +32,7 @@ class Probe(BaseModel, frozen=True):
     still: tyro.conf.Positional[Path] = tyro.MISSING
     video: tyro.conf.Positional[Path] = tyro.MISSING
     audio: tyro.conf.Positional[Path] = tyro.MISSING
+    audio_output: bool = False
 
 
 def main() -> int:
@@ -46,11 +47,13 @@ def main() -> int:
         if isinstance(command, Probe):
             from PySide6.QtWidgets import QApplication
 
-            from .probe import check_backend
+            from .probe import check_audio_output, check_backend
 
             gui = QApplication(['slyde probe', '-platform', 'offscreen'])
             try:
                 print(check_backend(command.still, command.video, command.audio))
+                if command.audio_output:
+                    print(check_audio_output(command.audio))
             finally:
                 gui.quit()
             return 0
@@ -58,10 +61,13 @@ def main() -> int:
         try:
             with closing(prepare_show(command.score.absolute(), Event())) as show:
                 count = len(show.score.body.items) - len(show.videos)
+                accompaniment = (
+                    'accompaniment verified' if show.audio else 'no accompaniment'
+                )
                 print(
                     f'{show.score.title}: {count} still images verified, '
                     f'{len(show.videos)} video slides verified, '
-                    f'{len(show.captions)} caption tracks verified'
+                    f'{len(show.captions)} caption tracks verified, {accompaniment}'
                 )
         finally:
             app.quit()

@@ -44,13 +44,24 @@ per show. [Qt media player](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia
 Playback supports cuts, crossfades, left-to-right wipes, and
 automatic, manual, or named-cue advance. Hold freezes the current overlap
 until released. A show with three overlapping visuals fails preparation.
-Caption-only shows support inline tracks and sealed UTF-8 WebVTT with
+Shows support inline tracks and sealed UTF-8 WebVTT with
 plain-text, non-overlapping cues. The operator can switch languages or turn
-captions off. Captions follow the authored score position through jumps and
-holds, and a positive track offset delays the cue. WebVTT styling, regions,
+captions off. With accompaniment, captions use the PCM output position
+relative to the selected source range. Otherwise they follow the authored
+score position through jumps and holds. A positive offset delays the cue.
+WebVTT styling, regions,
 and per-cue placement are rejected. [WebVTT specification](https://www.w3.org/TR/webvtt1/)
 
-Independent accompaniment and run export are future work.
+Accompaniment uses a sealed mono or stereo PCM WAV (8–32 bits, up to 2 GiB).
+The selected output device must support the PCM rate and layout. The
+half-open source range includes sample frames whose timestamps fall within
+it. Playback uses a separate output timeline. `continue` follows elapsed
+playback, `pause` freezes during manual or cue waits, and `seek` realigns
+accompaniment to the authored score position on each slide entry.
+Explicit Pause freezes every policy. A lost or changed output pauses the
+show before a device can be used again. [Qt PCM output](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia/QAudioSink.html)
+
+Run export is future work.
 The worker checks for cancellation between items and while waiting for video.
 An in-progress filesystem or native decoder call must return before shutdown
 can finish.
@@ -74,6 +85,8 @@ uv run --no-sync python scripts/probe_bundle.py
 The bundle runs `check` on a sealed PNG and MP4 score. The backend probe
 renders a PNG offscreen, seeks two concurrent H.264 decoders to
 different positions, and observes at least one second of decoded 48 kHz PCM
-audio. The standalone check launches from a temporary directory with system
+audio. Use `slyde probe … --audio-output` to exercise PCM playback through
+the default device at zero volume. The Linux workflow does this with a
+virtual PulseAudio sink. The standalone check launches from a temporary directory with system
 paths. Physical displays, speakers, and playback synchronization need separate
 qualification. [Qt deployment](https://doc.qt.io/qtforpython-6/deployment/deployment-pyside6-deploy.html)

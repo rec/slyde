@@ -35,6 +35,7 @@ from PySide6.QtGui import (
     QPaintEvent,
     QScreen,
 )
+from PySide6.QtMultimedia import QAudioDevice, QMediaDevices
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .audio import AudioOutput
 from .video import VideoDecoder
 
 type WorkResult = PreparedShow | dict[str, QImage]
@@ -144,6 +146,7 @@ class Window(QMainWindow):
         self.prepared: PreparedShow | None = None
         self.images: dict[str, QImage] = {}
         self.decoders: dict[str, VideoDecoder] = {}
+        self.audio: AudioOutput | None = None
         self.surface = Surface()
         self.surface.setAccessibleName('Current slide preview')
         self.next_surface = Surface()
@@ -201,6 +204,14 @@ class Window(QMainWindow):
         self.caption_tracks.activated.connect(self._select_caption)
         self.caption_tracks.setEnabled(False)
         tools.addWidget(self.caption_tracks)
+        self.audio_devices = QComboBox()
+        self.audio_devices.setAccessibleName('Audio output')
+        self.audio_devices.setToolTip('Audio output')
+        self.audio_devices.activated.connect(self._select_audio)
+        self.audio_devices.setEnabled(False)
+        tools.addWidget(self.audio_devices)
+        self.media_devices = QMediaDevices(self)
+        self.media_devices.audioOutputsChanged.connect(self._audio_devices_changed)
         app = QApplication.instance()
         if isinstance(app, QApplication):
             app.screenAdded.connect(lambda screen: self._refresh_displays())
@@ -294,6 +305,8 @@ class Window(QMainWindow):
         self._set_caption('')
         self.caption_tracks.clear()
         self.caption_tracks.setEnabled(False)
+        self.audio_devices.clear()
+        self.audio_devices.setEnabled(False)
         self.description.clear()
         self.cue_menu.clear()
         self.cue_menu.setEnabled(False)
@@ -376,6 +389,7 @@ class Window(QMainWindow):
                 score = result.score
                 self.images = result.images.copy()
                 self.player = Player(score)
+                self._list_audio_devices(default=True)
                 self.caption_tracks.addItem('Captions off')
                 for index, track in enumerate(result.captions):
                     self.caption_tracks.addItem(track.language, index)
@@ -407,6 +421,13 @@ class Window(QMainWindow):
             self._refresh()
 
     def _play(self) -> None:
+        if (
+            self.prepared is not None
+            and self.prepared.audio is not None
+            and not isinstance(self.audio_devices.currentData(), QAudioDevice)
+        ):
+            self.status.setText('Select an audio output before playing this show.')
+            return
         self._operate(Player.play)
 
     def _move(self, action: PlaybackAction, cue: str | None = None) -> None:
@@ -428,12 +449,13 @@ class Window(QMainWindow):
         try:
             command(self.player)
             self._refresh()
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             self._failure(error)
 
     def _stop(self) -> None:
         self._cancel()
         self._stop_decoders()
+        self._stop_audio()
         self.timer.stop()
         self.preparing = False
         if self.player is not None:
@@ -483,6 +505,79 @@ class Window(QMainWindow):
     def _select_caption(self, index: int) -> None:
         self._refresh()
 
+    def _list_audio_devices(self, *, default: bool = False) -> bool:
+        chosen = self.audio_devices.currentData()
+        self.audio_devices.clear()
+        audio = self.prepared is not None and self.prepared.audio is not None
+        self.audio_devices.setEnabled(audio)
+        if not audio:
+            return False
+        self.audio_devices.addItem('Select audio output')
+        if default:
+            chosen = QMediaDevices.defaultAudioOutput()
+        for index, device in enumerate(QMediaDevices.audioOutputs(), 1):
+            self.audio_devices.addItem(device.description(), device)
+            if isinstance(chosen, QAudioDevice) and device.id() == chosen.id():
+                self.audio_devices.setCurrentIndex(index)
+        return (
+            isinstance(chosen, QAudioDevice) and self.audio_devices.currentIndex() == 0
+        )
+
+    def _audio_devices_changed(self) -> None:
+        if self._list_audio_devices():
+            self._pause_for_device_change(
+                'Audio output disconnected. Select an output.'
+            )
+
+    def _select_audio(self, index: int) -> None:
+        self._pause_for_device_change('Audio output changed. Resume to continue.')
+
+    def _pause_for_device_change(self, message: str) -> None:
+        player = self.player
+        if player is not None and player.state == State.playing:
+            self._operate(Player.toggle_pause)
+            self._stop_audio()
+            self.status.setText(message)
+        else:
+            self._stop_audio()
+
+    def _stop_audio(self) -> None:
+        if self.audio is not None:
+            self.audio.close()
+            self.audio = None
+
+    def _sync_audio(self, player: Player) -> tuple[int | None, str]:
+        if self.prepared is None or self.prepared.audio is None:
+            return None, ''
+        source = self.prepared.audio
+        position = player.audio_position
+        if position is None:
+            return None, 'Audio ready'
+        if position.time_us < 0:
+            if self.audio is not None:
+                self.audio.synchronize(position)
+            delay = max(1, ceil(-position.time_us / 1000)) if position.running else None
+            return delay, 'Audio waiting'
+        if self.audio is None and position.running:
+            if position.time_us >= source.length_us:
+                return None, 'Audio ended'
+            device = self.audio_devices.currentData()
+            if not isinstance(device, QAudioDevice):
+                raise ValueError('Selected audio output is unavailable')
+            self.audio = AudioOutput(source, device)
+        if self.audio is not None:
+            self.audio.synchronize(position)
+            if self.audio.ended or (
+                position.time_us >= source.length_us and self.audio.position_us is None
+            ):
+                self._stop_audio()
+                return None, 'Audio ended'
+        return (
+            (ANIMATION_INTERVAL_MS, 'Audio playing')
+            if position.running
+            else (None, 'Audio paused')
+        )
+
     def _set_caption(self, caption: str) -> None:
         self.surface.caption = self.audience.caption = caption
         self.surface.update()
@@ -490,12 +585,19 @@ class Window(QMainWindow):
 
     def _sync_caption(self, player: Player) -> int | None:
         index = self.caption_tracks.currentData()
-        position = player.score_time_us
+        with_audio = self.prepared is not None and self.prepared.audio is not None
+        if with_audio:
+            position = self.audio.position_us if self.audio is not None else None
+        else:
+            position = player.score_time_us
         if self.prepared is None or not isinstance(index, int) or position is None:
             self._set_caption('')
             return None
         text, next_boundary = self.prepared.captions[index].at(position)
         self._set_caption(text)
+        if with_audio:
+            # The audio feed already wakes the player while samples are moving.
+            return None
         playback = player.playback
         if (
             next_boundary is not None
@@ -529,6 +631,7 @@ class Window(QMainWindow):
         self.loading = None
         self.timer.stop()
         self._stop_decoders()
+        self._stop_audio()
         if self.player is not None:
             self.player.state = State.failed
         self.status.setText(f'Failed · {error}')
@@ -540,6 +643,7 @@ class Window(QMainWindow):
 
     def _release_show(self) -> None:
         self._stop_decoders()
+        self._stop_audio()
         if self.prepared is not None:
             self.prepared.close()
             self.prepared = None
@@ -612,6 +716,7 @@ class Window(QMainWindow):
         self.timer.stop()
         if current is None:
             self._stop_decoders()
+            self._stop_audio()
             self._set_caption('')
             self.status.setText(f'{player.score.title} · Finished')
             self.description.clear()
@@ -677,9 +782,11 @@ class Window(QMainWindow):
             mode = f'{mode} {slide.cue}'
         held = ' · Hold' if playback is not None and playback.held else ''
         black = ' · Blackout' if self.surface.blackout else ''
+        audio_delay, audio = self._sync_audio(player)
+        audio_status = f' · {audio}' if audio else ''
         self.status.setText(
             f'{player.state.value.capitalize()} · {slide.name} · {mode} · '
-            f'tick {player.tick}{held}{black}'
+            f'tick {player.tick}{held}{black}{audio_status}'
         )
         self.description.setText(
             ' · '.join(v for v in (slide.alt, slide.description) if v)
@@ -688,6 +795,8 @@ class Window(QMainWindow):
         caption_delay = self._sync_caption(player)
         if caption_delay is not None:
             delay = min(delay, caption_delay) if delay is not None else caption_delay
+        if audio_delay is not None:
+            delay = min(delay, audio_delay) if delay is not None else audio_delay
         if video_running:
             delay = (
                 min(delay, ANIMATION_INTERVAL_MS)

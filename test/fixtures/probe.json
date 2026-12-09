@@ -24,6 +24,15 @@
           "byte_length": 34649,
           "sha256": "c8fbcc4dffce810be80ca034d9a0da364517f4210f515a7166ba83ba687c266b"
         }
+      },
+      {
+        "name": "sound",
+        "encoding": "wav",
+        "location": {"kind": "relative_file", "path": "probe.wav"},
+        "content": {
+          "byte_length": 192078,
+          "sha256": "10b5ce2033448630abe4aa4b5a61ccd65ef57565bd6359bd5293eeb58b6832c9"
+        }
       }
     ],
     "items": [
@@ -48,6 +57,7 @@
           {"start": 700, "end": 1300, "language": "en", "text": "Test pattern"}
         ]
       }
-    ]
+    ],
+    "accompaniment": {"asset": "sound", "start": 0, "source_start": 150, "source_end": 1600}
   }
 }

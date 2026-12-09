@@ -1,11 +1,12 @@
 """Clock and navigation for one prepared slideshow."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum, auto
 from fractions import Fraction
 from time import monotonic_ns
 
-from ufor.slideshow import SlideshowScore
+from ufor.slideshow import Advance, ManualAudioPolicy, SlideshowScore
 from ufor.slideshow_playback import (
     PlaybackAction,
     PlaybackCommand,
@@ -27,6 +28,13 @@ class State(StrEnum):
     closing = auto()
 
 
+@dataclass(frozen=True)
+class AudioPosition:
+    time_us: Fraction
+    seek_entry: int | None
+    running: bool
+
+
 class Player:
     def __init__(
         self, score: SlideshowScore, clock: Callable[[], int] = monotonic_ns
@@ -39,6 +47,12 @@ class Player:
         self._elapsed = 0
         self._through = 0
         self._commands: list[PlaybackCommand] = []
+        rate = score.timebase.rate
+        self._tick_us = Fraction(rate.denominator * 1_000_000, rate.numerator)
+        self._slides = {s.name: s for s in score.body.items}
+        self._audio_shift: int | None = None
+        self._wait_ticks = 0
+        self._wait_from: int | None = None
 
     @property
     def tick(self) -> int:
@@ -74,12 +88,28 @@ class Player:
             return None
         return self._position_us(playback.score_tick, playback)
 
+    @property
+    def audio_position(self) -> AudioPosition | None:
+        accompaniment = self.score.body.accompaniment
+        if accompaniment is None or self.playback is None or self.playback.item is None:
+            return None
+        tick = self._exact_tick()
+        waiting = self._wait_from is not None and tick >= self._wait_from
+        elapsed_wait = (
+            tick - self._wait_from if waiting and self._wait_from is not None else 0
+        )
+        elapsed = tick + (self._audio_shift or 0) - self._wait_ticks - elapsed_wait
+        return AudioPosition(
+            (elapsed - accompaniment.start) * self._tick_us,
+            self._audio_shift,
+            self.state == State.playing and not waiting,
+        )
+
     def _position_us(self, tick: int, playback: SlideshowPlayback) -> Fraction:
         elapsed = Fraction(tick)
         if not playback.held and not playback.waiting:
             elapsed += max(0, self._exact_tick() - self._through)
-        rate = self.score.timebase.rate
-        return elapsed * rate.denominator * 1_000_000 / rate.numerator
+        return elapsed * self._tick_us
 
     def play(self) -> None:
         if self.state in (State.ready, State.finished):
@@ -95,6 +125,9 @@ class Player:
             self._through = 0
             self._commands.clear()
             self.playback = None
+            self._audio_shift = None
+            self._wait_ticks = 0
+            self._wait_from = None
 
     def toggle_pause(self) -> None:
         if self.state == State.playing:
@@ -158,3 +191,43 @@ class Player:
         if self.playback.item is None:
             self._elapsed = self._elapsed_ns()
             self.state = State.finished
+        elif self.score.body.accompaniment is not None:
+            self._update_audio_clock(self.playback)
+
+    def _update_audio_clock(self, playback: SlideshowPlayback) -> None:
+        policy = self.score.body.manual_audio
+        if policy == ManualAudioPolicy.seek:
+            assert playback.local_tick is not None and playback.score_tick is not None
+            entry = next(
+                e for e in reversed(playback.run.events) if e.action == 'enter'
+            )
+            self._audio_shift = playback.score_tick - playback.local_tick - entry.tick
+        elif policy == ManualAudioPolicy.pause:
+            wait_from = None
+            held_wait = None
+            total = 0
+            for event in playback.run.events:
+                if event.action == 'enter':
+                    if wait_from is not None:
+                        total += max(0, event.tick - wait_from)
+                    slide = self._slides[event.item]
+                    mode = slide.advance or self.score.body.default_advance
+                    wait_from = (
+                        event.tick + slide.duration
+                        if mode != Advance.automatic
+                        else None
+                    )
+                    held_wait = None
+                elif event.action == 'hold':
+                    if (
+                        event.detail == 'on'
+                        and wait_from is not None
+                        and event.tick < wait_from
+                    ):
+                        held_wait = wait_from - event.tick
+                        wait_from = None
+                    elif event.detail == 'off' and held_wait is not None:
+                        wait_from = event.tick + held_wait
+                        held_wait = None
+            self._wait_ticks = total
+            self._wait_from = wait_from

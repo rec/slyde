@@ -19,12 +19,14 @@ from .captions import Captions, prepare_captions
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QImage, QImageReader, QTransform
 
+from .audio import AccompanimentSource, prepare_pcm
 from .video import VideoSource, prepare_video
 
 MAX_DIMENSION = 8192
 MAX_PIXELS = 16_000_000
 MAX_VIDEO_BYTES = 1024**3
 MAX_SHOW_VIDEO_BYTES = 4 * MAX_VIDEO_BYTES
+MAX_AUDIO_BYTES = 2 * 1024**3
 
 
 @dataclass
@@ -33,6 +35,7 @@ class PreparedShow:
     images: dict[str, QImage]
     videos: dict[str, VideoSource]
     captions: list[Captions]
+    audio: AccompanimentSource | None
     leases: ExitStack
 
     def close(self) -> None:
@@ -41,8 +44,6 @@ class PreparedShow:
 
 def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
     score = read_show(path)
-    if score.body.accompaniment is not None:
-        raise ValueError('This player cannot prepare accompaniment yet')
     captions = prepare_captions(path.parent, score)
     images: dict[str, QImage] = {}
     videos: dict[str, VideoSource] = {}
@@ -52,6 +53,26 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
     rate = score.timebase.rate
     tick_us = Fraction(rate.denominator * 1_000_000, rate.numerator)
     with ExitStack() as leases:
+        audio = None
+        if (accompaniment := score.body.accompaniment) is not None:
+            asset = assets[accompaniment.asset]
+            try:
+                if asset.encoding.lower() not in ('wav', 'wave'):
+                    raise ValueError('Accompaniment encoding must be PCM WAV')
+                snapshot = leases.enter_context(
+                    verified_asset_path(
+                        path.parent, asset, MAX_AUDIO_BYTES, MediaKind.audio
+                    )
+                )
+                audio = prepare_pcm(
+                    snapshot,
+                    accompaniment.source_start * tick_us,
+                    accompaniment.source_end * tick_us,
+                )
+            except (OSError, ValueError, AssetCacheError) as error:
+                raise ValueError(
+                    f'Accompaniment (asset {asset.name}): {error}'
+                ) from error
         for index, slide in enumerate(score.body.items):
             if cancelled.is_set():
                 raise ValueError('Show preparation cancelled')
@@ -93,7 +114,7 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
                 image = load_slide(path.parent, asset, slide)
             if index < 2:
                 images[slide.name] = image
-        return PreparedShow(score, images, videos, captions, leases.pop_all())
+        return PreparedShow(score, images, videos, captions, audio, leases.pop_all())
 
 
 def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:

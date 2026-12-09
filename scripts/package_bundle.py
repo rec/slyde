@@ -1,6 +1,7 @@
 """Archive a standalone candidate and verify it after extraction."""
 
 import platform
+import ssl
 import sys
 import tarfile
 from hashlib import file_digest
@@ -9,6 +10,7 @@ from json import dumps
 from pathlib import Path
 from shutil import copy2, copytree, make_archive
 from subprocess import check_output, run
+from sysconfig import get_path
 from tempfile import TemporaryDirectory
 from tomllib import load
 from zipfile import ZipFile
@@ -16,6 +18,62 @@ from zipfile import ZipFile
 import probe_bundle
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def copy_notices(staging: Path) -> None:
+    licenses = staging / 'licenses'
+    copytree(ROOT / 'licenses', licenses)
+    for package in (
+        'annotated-types',
+        'docstring-parser',
+        'flexcache',
+        'flexparser',
+        'nuitka',
+        'pint',
+        'platformdirs',
+        'pydantic',
+        'pydantic-core',
+        'reccy',
+        'strenum',
+        'tomlkit',
+        'typeguard',
+        'typing-extensions',
+        'typing-inspection',
+        'tyro',
+        'ufor',
+    ):
+        distribution = metadata.distribution(package)
+        files = [
+            f
+            for f in distribution.files or ()
+            if any(p.endswith('.dist-info') for p in f.parts)
+            and f.name.lower().startswith(('license', 'notice', 'copying'))
+        ]
+        if not files:
+            raise RuntimeError(f'Missing license files in the {package} distribution')
+        directory = licenses / f'{package}-{distribution.version}'
+        directory.mkdir()
+        for file in files:
+            contents = file.read_binary()
+            (directory / file.name).write_bytes(contents)
+    for directory in (Path(get_path('stdlib')), Path(sys.base_prefix)):
+        if (license_file := directory / 'LICENSE.txt').is_file():
+            copy2(license_file, licenses / 'CPython.txt')
+            break
+    else:
+        raise RuntimeError('Missing CPython license in the build interpreter')
+
+
+def excluded_qt_files(directory: str, names: list[str]) -> set[str]:
+    # The player uses desktop input methods and PNG/JPEG. Qt deployment can
+    # also collect the optional GPL Virtual Keyboard and the unused PDF plugin.
+    return {
+        n
+        for n in names
+        if any(
+            s in n.casefold() for s in ('virtualkeyboard', 'qt6pdf', 'qtpdf', 'qpdf')
+        )
+    }
 
 
 def main() -> int:
@@ -38,9 +96,13 @@ def main() -> int:
         candidate = workspace / archive.name
         staging = workspace / name
         staging.mkdir()
-        copytree(ROOT / 'dist' / bundle, staging / bundle, symlinks=True)
-        for filename in ('LICENSE', 'README.md'):
+        copies = staging / bundle
+        copytree(
+            ROOT / 'dist' / bundle, copies, symlinks=True, ignore=excluded_qt_files
+        )
+        for filename in ('LICENSE', 'README.md', 'THIRD_PARTY.md'):
             copy2(ROOT / filename, staging / filename)
+        copy_notices(staging)
         provenance = {
             'version': version,
             'revision': check_output(
@@ -50,11 +112,18 @@ def main() -> int:
             'architecture': arch,
             'build_system': platform.platform(),
             'python': platform.python_version(),
+            'python_openssl': ssl.OPENSSL_VERSION,
             'pyside': metadata.version('pyside6-essentials'),
             'nuitka': metadata.version('nuitka'),
         }
         (staging / 'BUILD.json').write_text(
             dumps(provenance, indent=2) + '\n', encoding='utf-8'
+        )
+        files = sorted(
+            p.relative_to(staging).as_posix() for p in copies.rglob('*') if p.is_file()
+        )
+        (staging / 'BUNDLE-FILES.txt').write_text(
+            '\n'.join(files) + '\n', encoding='utf-8'
         )
         unpacked = workspace / 'unpacked'
         unpacked.mkdir()

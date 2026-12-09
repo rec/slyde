@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -270,6 +271,10 @@ class Window(QMainWindow):
                 menu.addMenu(self.cue_menu)
             if name not in ('Leave fullscreen', 'Quit', 'Save Previous Run…'):
                 tools.addAction(action)
+        about = QAction('About slyde', self)
+        about.setMenuRole(QAction.MenuRole.AboutRole)
+        about.triggered.connect(self._about)
+        self.menuBar().addMenu('Help').addAction(about)
 
     def open_score(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -277,6 +282,16 @@ class Window(QMainWindow):
         )
         if path:
             self.load(Path(path))
+
+    def _about(self) -> None:
+        QMessageBox.about(
+            self,
+            'About slyde',
+            '<p>slyde is an MIT-licensed slideshow player.</p>'
+            '<p>It uses Qt and PySide6 under LGPLv3 and FFmpeg under LGPLv2.1 '
+            'or later. See the accompanying THIRD_PARTY.md for license, '
+            'source and library replacement information.</p>',
+        )
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         urls = event.mimeData().urls()

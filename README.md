@@ -110,5 +110,7 @@ qualification. [Qt deployment](https://doc.qt.io/qtforpython-6/deployment/deploy
 
 The archive check extracts the candidate to a fresh directory, runs the same
 bundled checks, and writes the verified archive and SHA-256 file under
-`dist/candidates`. The archive records its source revision and build tools in
-`BUILD.json`.
+`dist/candidates`. The hosted qualification workflow retains these files for
+each platform. The archive records its source revision and build tools in
+`BUILD.json` and includes [third-party notices and source links](THIRD_PARTY.md).
+The macOS bundle has no Developer ID signature or notarization.

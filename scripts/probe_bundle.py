@@ -10,8 +10,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main() -> int:
-    dist = ROOT / 'dist'
+def main(dist: Path = ROOT / 'dist') -> int:
     if sys.platform == 'darwin':
         contents = dist / 'slyde.app' / 'Contents'
         with (contents / 'Info.plist').open('rb') as file:

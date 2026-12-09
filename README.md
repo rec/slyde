@@ -61,9 +61,12 @@ accompaniment to the authored score position on each slide entry.
 Explicit Pause freezes every policy. A lost or changed output pauses the
 show before a device can be used again. [Qt PCM output](https://doc.qt.io/qtforpython-6/PySide6/QtMultimedia/QAudioSink.html)
 
-The worker checks for cancellation between items and while waiting for video.
-An in-progress filesystem or native decoder call must return before shutdown
-can finish.
+Package preparation and on-demand image decoding run in a separate process.
+Stop, show replacement, Quit, and Ctrl+C cancel its work. slyde terminates the
+child and waits up to 750 ms for it before reporting a shutdown failure.
+If playback reaches a still image before decoding completes, slyde keeps the
+last painted frame and pauses the show clock and accompaniment until the
+requested frame can be shown.
 
 ## Run reports
 
@@ -93,7 +96,7 @@ uv run --no-sync ty check slyde
 ```sh
 uv sync --frozen --no-editable --group bundle
 uv run --no-sync python scripts/build_bundle.py
-uv run --no-sync python scripts/probe_bundle.py
+uv run --no-sync python scripts/package_bundle.py
 ```
 
 The bundle runs `check` on a sealed PNG and MP4 score. The backend probe
@@ -104,3 +107,8 @@ the default device at zero volume. The Linux workflow does this with a
 virtual PulseAudio sink. The standalone check launches from a temporary directory with system
 paths. Physical displays, speakers, and playback synchronization need separate
 qualification. [Qt deployment](https://doc.qt.io/qtforpython-6/deployment/deployment-pyside6-deploy.html)
+
+The archive check extracts the candidate to a fresh directory, runs the same
+bundled checks, and writes the verified archive and SHA-256 file under
+`dist/candidates`. The archive records its source revision and build tools in
+`BUILD.json`.

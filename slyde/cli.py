@@ -5,11 +5,12 @@ from contextlib import closing
 from pathlib import Path
 from signal import SIGINT, signal
 from threading import Event
+from time import sleep
 
 import tyro
 from pydantic import BaseModel
 
-from .media import prepare_show
+from .preparation import WORKER_FLAG, Preparation, worker_main
 from .window import run_window
 
 
@@ -37,16 +38,22 @@ class Probe(BaseModel, frozen=True):
     audio_output: bool = False
 
 
-def main() -> int:
+def main(worker_executable: Path | None = None) -> int:
     from PySide6.QtCore import QCoreApplication
 
+    if sys.argv[1:2] == [WORKER_FLAG]:
+        return worker_main(sys.argv[2:])
     try:
         if len(sys.argv) == 1:
-            return run_window(None, False, None)
+            return run_window(None, False, None, worker_executable=worker_executable)
         command = tyro.cli(Play | Check | Probe)
         if isinstance(command, Play):
             return run_window(
-                command.score, command.fullscreen, command.display, command.run_output
+                command.score,
+                command.fullscreen,
+                command.display,
+                command.run_output,
+                worker_executable=worker_executable,
             )
         if isinstance(command, Probe):
             from PySide6.QtWidgets import QApplication
@@ -65,9 +72,15 @@ def main() -> int:
         cancelled = Event()
         previous = signal(SIGINT, lambda signum, frame: cancelled.set())
         try:
-            with closing(prepare_show(command.score.absolute(), cancelled)) as show:
+            with closing(
+                Preparation(command.score.absolute(), worker_executable)
+            ) as job:
+                while not job.ready() and not cancelled.is_set():
+                    sleep(0.02)
                 if cancelled.is_set():
                     return 130
+                show = job.take_show()
+            with closing(show):
                 count = len(show.score.body.items) - len(show.videos)
                 accompaniment = (
                     'accompaniment verified' if show.audio else 'no accompaniment'
@@ -88,3 +101,7 @@ def main() -> int:
     except (OSError, ValueError) as error:
         print(f'slyde: {error}', file=sys.stderr)
         return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

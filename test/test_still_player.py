@@ -311,7 +311,9 @@ def test_window_plays_overlapping_video_from_leased_bytes(
         assert window.player.playback is not None and window.player.playback.held
         assert window.surface.transition is not None
         actions['Next'].trigger()
-        await_condition(lambda: not window.decoders)
+        await_condition(
+            lambda: not window.decoders and window.surface.accessibleName() == 'Third'
+        )
         assert window.surface.transition is None
         assert snapshot.is_file()
     finally:
@@ -355,6 +357,10 @@ def test_window_prepares_without_output_until_play(
         )
         QApplication.sendEvent(window, drop)
         assert drop.isAccepted()
+        replaced = window.preparation
+        assert replaced is not None
+        window.load(show)
+        assert replaced.ready() and replaced.directory is None
         deadline = monotonic() + 10
         while window.preparing and monotonic() < deadline:
             app.processEvents()
@@ -509,3 +515,19 @@ def test_timed_transition_progresses_between_ticks_and_cue_cuts(show: Path) -> N
     assert player.playback is not None
     assert player.playback.item == 'three'
     assert player.transition_progress is None
+
+
+def test_waiting_for_visual_keeps_the_slide_from_expiring(show: Path) -> None:
+    clock = Clock()
+    player = Player(read_show(show), clock)
+    player.play()
+    assert player.wait_for_visual(True)
+    clock.nanoseconds = 2_000_000_000
+    player.wake()
+    assert player.state == State.buffering
+    assert player.tick == 0
+    assert player.playback is not None and player.playback.item == 'one'
+    assert player.wait_for_visual(False)
+    clock.nanoseconds = 2_300_000_000
+    player.wake()
+    assert player.playback is not None and player.playback.item == 'two'

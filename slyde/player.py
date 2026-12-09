@@ -22,6 +22,7 @@ ANIMATION_INTERVAL_MS = 16
 class State(StrEnum):
     ready = auto()
     playing = auto()
+    buffering = auto()
     paused = auto()
     finished = auto()
     failed = auto()
@@ -130,7 +131,9 @@ class Player:
             self._wait_from = None
 
     def toggle_pause(self) -> None:
-        if self.state == State.playing:
+        if self.state == State.buffering:
+            self.state = State.paused
+        elif self.state == State.playing:
             self._elapsed = self._elapsed_ns()
             self.state = State.paused
             self._evaluate(self.tick)
@@ -138,13 +141,26 @@ class Player:
             self._started = self._clock()
             self.state = State.playing
 
-    def move(self, action: PlaybackAction, cue: str | None = None) -> None:
-        if self.state in (State.playing, State.paused):
-            if len(self._commands) >= MAX_COMMANDS:
-                raise ValueError('This run reached the navigation command limit')
-            tick = self.tick
-            self._commands.append(PlaybackCommand(action=action, tick=tick, cue=cue))
-            self._evaluate(tick)
+    def wait_for_visual(self, waiting: bool) -> bool:
+        if waiting and self.state == State.playing:
+            self._elapsed = self._elapsed_ns()
+            self.state = State.buffering
+            return True
+        if not waiting and self.state == State.buffering:
+            self._started = self._clock()
+            self.state = State.playing
+            return True
+        return False
+
+    def move(self, action: PlaybackAction, cue: str | None = None) -> bool:
+        if self.state not in (State.playing, State.paused, State.buffering):
+            return False
+        if len(self._commands) >= MAX_COMMANDS:
+            raise ValueError('This run reached the navigation command limit')
+        tick = self.tick
+        self._commands.append(PlaybackCommand(action=action, tick=tick, cue=cue))
+        self._evaluate(tick)
+        return True
 
     def wake(self) -> None:
         if self.state == State.playing and self.playback is not None:

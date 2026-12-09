@@ -1,7 +1,7 @@
 """Open sealed assets from one local slideshow package."""
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -39,7 +39,13 @@ def read_show(path: Path) -> SlideshowScore:
 
 @contextmanager
 def verified_asset_path(
-    root: Path, asset: Asset, maximum_bytes: int, media_kind: MediaKind
+    root: Path,
+    asset: Asset,
+    maximum_bytes: int,
+    media_kind: MediaKind,
+    *,
+    storage: Path | None = None,
+    scratch: Path | None = None,
 ) -> Generator[Path]:
     """Lease a verified package snapshot for the full lifetime of a decoder."""
     if not isinstance(asset.location, RelativeFileLocation):
@@ -51,7 +57,12 @@ def verified_asset_path(
     source_key = source_fingerprint(
         asset.location.model_dump(mode='json'), {'root': str(root)}, expected, {}
     )
-    with TemporaryDirectory(prefix='slyde-asset-') as directory:
+    directory_scope = (
+        nullcontext(str(storage))
+        if storage is not None
+        else TemporaryDirectory(prefix='slyde-asset-', dir=scratch)
+    )
+    with directory_scope as directory:
         store = AssetStore(Path(directory), credential_scope='local-package')
         with open_file_asset(
             store,

@@ -1,25 +1,18 @@
 """Qt operator and presentation windows."""
 
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from fractions import Fraction
 from math import ceil
 from pathlib import Path
 from signal import SIGINT, signal
-from threading import Event
 
-from reccy.runtime.assets import AssetCacheError
 from ufor.slideshow import Fit, Slide, VisualKind
 from ufor.slideshow_playback import PlaybackAction
 
-from .media import (
-    PreparedShow,
-    image_target,
-    load_slide,
-    prepare_show,
-    transform_visual,
-)
+from .media import PreparedShow, image_target, transform_visual
 from .player import ANIMATION_INTERVAL_MS, Player, State
+from .preparation import Preparation
 from .run_report import RunReport
 
 # isort: split
@@ -53,8 +46,6 @@ from PySide6.QtWidgets import (
 
 from .audio import AudioOutput
 from .video import VideoDecoder
-
-type WorkResult = PreparedShow | dict[str, QImage]
 
 
 class Application(QApplication):
@@ -140,7 +131,7 @@ class Surface(QWidget):
 
 
 class Window(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, worker_executable: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle('slyde')
         self.resize(960, 660)
@@ -184,12 +175,8 @@ class Window(QMainWindow):
         layout.addWidget(self.run_status)
         self.setCentralWidget(center)
 
-        self.worker = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix='slyde-image'
-        )
-        self.cancelled = Event()
-        self.future: Future[WorkResult] | None = None
-        self.pending: Callable[[], WorkResult] | None = None
+        self.worker_executable = worker_executable
+        self.preparation: Preparation | None = None
         self.loading: str | None = None
         self.preparing = False
         self.initial_fullscreen = False
@@ -310,7 +297,8 @@ class Window(QMainWindow):
         self.timer.stop()
         self._stop_audio()
         self._finish_report('replaced')
-        self._cancel()
+        if not self._cancel():
+            return
         self._release_show()
         self.player = None
         self.path = path.absolute()
@@ -334,13 +322,20 @@ class Window(QMainWindow):
         self.cue_menu.setEnabled(False)
         self.status.setText(f'Preparing {path.name}…')
         self.preparing = True
-        token = self.cancelled
-        self._submit(lambda: prepare_show(path.absolute(), token))
+        try:
+            self.preparation = Preparation(path.absolute(), self.worker_executable)
+        except OSError as error:
+            self._failure(error)
+        else:
+            self.poller.start()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._stop_audio()
         if not self._finish_report('closed'):
-            if self.player is not None and self.player.state == State.playing:
+            if self.player is not None and self.player.state in (
+                State.playing,
+                State.buffering,
+            ):
                 self._pause()
             event.ignore()
             return
@@ -352,18 +347,19 @@ class Window(QMainWindow):
         self.poller.stop()
         self._cancel()
         self._release_show()
-        if self.future is not None:
-            self.future.add_done_callback(_discard_preparation)
-        self.worker.shutdown(wait=False, cancel_futures=True)
         event.accept()
 
-    def _cancel(self) -> None:
-        self.cancelled.set()
-        self.cancelled = Event()
-        self.pending = None
+    def _cancel(self) -> bool:
+        self.poller.stop()
         self.loading = None
-        if self.future is not None:
-            self.future.cancel()
+        if self.preparation is not None:
+            try:
+                self.preparation.close()
+            except OSError as error:
+                self._failure(error)
+                return False
+            self.preparation = None
+        return True
 
     def _recent_paths(self) -> list[str]:
         value = self.settings.value('recent', [])
@@ -386,30 +382,17 @@ class Window(QMainWindow):
         if isinstance(path := action.data(), str):
             self.load(Path(path))
 
-    def _submit(self, work: Callable[[], WorkResult]) -> None:
-        self.pending = work
-        if self.future is None:
-            self.future = self.worker.submit(work)
-            self.pending = None
-        self.poller.start()
-
     def _receive(self) -> None:
-        future = self.future
-        if self.closing or future is None or not future.done():
+        job = self.preparation
+        if self.closing or job is None or not job.ready():
             return
-        self.future = None
-        if self.pending is not None:
-            _discard_preparation(future)
-            self._submit(self.pending)
-            return
+        self.preparation = None
         self.poller.stop()
-        if future.cancelled():
-            return
         try:
-            result = future.result()
-        except (ValueError, OSError, AssetCacheError) as error:
-            if self.preparing or self.loading is not None:
-                self._failure(error)
+            with closing(job):
+                result = job.take_show() if self.preparing else job.take_image()
+        except (ValueError, OSError) as error:
+            self._failure(error)
             return
         if isinstance(result, PreparedShow):
             if self.preparing:
@@ -444,8 +427,8 @@ class Window(QMainWindow):
             else:
                 result.close()
         elif self.loading is not None:
+            self.images[self.loading] = result
             self.loading = None
-            self.images.update(result)
             self._refresh()
 
     def _play(self) -> None:
@@ -470,8 +453,7 @@ class Window(QMainWindow):
 
     def _move(self, action: PlaybackAction, cue: str | None = None) -> None:
         def move(player: Player) -> None:
-            if player.state in (State.playing, State.paused):
-                player.move(action, cue)
+            if player.move(action, cue):
                 self._record(action.value, **({'cue': cue} if cue is not None else {}))
 
         self._operate(move)
@@ -482,7 +464,7 @@ class Window(QMainWindow):
 
     def _pause(self) -> None:
         if self.player is not None:
-            if self.player.state == State.playing:
+            if self.player.state in (State.playing, State.buffering):
                 self._record('pause')
             elif self.player.state == State.paused:
                 self._record('resume')
@@ -586,7 +568,7 @@ class Window(QMainWindow):
 
     def _pause_for_device_change(self, message: str) -> None:
         player = self.player
-        if player is not None and player.state == State.playing:
+        if player is not None and player.state in (State.playing, State.buffering):
             self._record('audio-output-change', detail=message)
             self._operate(Player.toggle_pause)
             self._stop_audio()
@@ -670,7 +652,7 @@ class Window(QMainWindow):
             if (
                 presented
                 and self.player is not None
-                and self.player.state == State.playing
+                and self.player.state in (State.playing, State.buffering)
             ):
                 self._pause()
             if presented:
@@ -875,6 +857,14 @@ class Window(QMainWindow):
         upcoming = items[index + 1] if index + 1 < len(items) else None
         transition = playback.transition if playback is not None else None
         outgoing = items[index - 1] if transition is not None else None
+        waiting = player.state != State.ready and any(
+            item is not None
+            and item.visual_kind == VisualKind.image
+            and item.name not in self.images
+            for item in (slide, outgoing)
+        )
+        if player.wait_for_visual(waiting):
+            self._record('buffer', enabled=waiting)
         video_running = self._sync_video(player, slide, outgoing, upcoming)
         needed = [slide]
         if outgoing is not None:
@@ -883,47 +873,13 @@ class Window(QMainWindow):
             needed.append(upcoming)
         names = {s.name for s in needed}
         self.images = {n: image for n, image in self.images.items() if n in names}
-        image = self.images.get(current)
-        self.surface.transition = None
-        if (
-            transition is not None
-            and outgoing is not None
-            and (prior := self.images.get(outgoing.name)) is not None
-            and (progress := player.transition_progress) is not None
-        ):
-            self.surface.transition = (prior, outgoing.fit, transition.kind, progress)
         self.next_surface.image = self.images.get(upcoming.name) if upcoming else None
         if upcoming is not None:
             self.next_surface.fit = upcoming.fit
         self.next_surface.setAccessibleName(upcoming.alt if upcoming else '')
         self.next_surface.update()
-        if image is not None and player.state != State.ready:
-            self.surface.image, self.surface.fit = image, slide.fit
-            self.surface.setAccessibleName(slide.alt)
-            self.surface.update()
-        else:
-            self.surface.image = None
-            self.surface.setAccessibleName('')
-            self.surface.update()
-        self.audience.image = self.surface.image
-        self.audience.fit = self.surface.fit
-        self.audience.transition = self.surface.transition
-        presented = []
-        transition_progress = (
-            self.surface.transition[-1] if self.surface.transition else None
-        )
-        if (
-            transition_progress is not None
-            and transition_progress < 1
-            and outgoing is not None
-        ):
-            presented.append(outgoing.name)
-        if self.surface.image is not None and (
-            transition_progress is None or transition_progress > 0
-        ):
-            presented.append(current)
-        self.surface.presented_items = self.audience.presented_items = tuple(presented)
-        self.audience.update()
+        if not waiting:
+            self._present_visual(player, slide, outgoing)
         missing = next(
             (
                 s
@@ -933,11 +889,21 @@ class Window(QMainWindow):
             None,
         )
         if missing is not None and self.loading != missing.name:
-            self._cancel()
+            if not self._cancel():
+                return
+            assert self.prepared is not None and self.prepared.directory is not None
+            try:
+                self.preparation = Preparation(
+                    self.path,
+                    self.worker_executable,
+                    score=self.prepared.directory / 'score.json',
+                    item=missing.name,
+                )
+            except OSError as error:
+                self._failure(error)
+                return
             self.loading = missing.name
-            asset = next(a for a in player.score.body.assets if a.name == missing.asset)
-            root = self.path.parent
-            self._submit(lambda: {missing.name: load_slide(root, asset, missing)})
+            self.poller.start()
         mode = (slide.advance or player.score.body.default_advance).value
         if slide.cue is not None:
             mode = f'{mode} {slide.cue}'
@@ -953,7 +919,7 @@ class Window(QMainWindow):
             ' · '.join(v for v in (slide.alt, slide.description) if v)
         )
         delay = player.delay_ms()
-        caption_delay = self._sync_caption(player)
+        caption_delay = self._sync_caption(player) if not waiting else None
         if caption_delay is not None:
             delay = min(delay, caption_delay) if delay is not None else caption_delay
         if audio_delay is not None:
@@ -967,12 +933,33 @@ class Window(QMainWindow):
         if delay is not None:
             self.timer.start(min(delay, 2_147_483_647))
 
-
-def _discard_preparation(future: Future[WorkResult]) -> None:
-    if not future.cancelled() and future.exception() is None:
-        result = future.result()
-        if isinstance(result, PreparedShow):
-            result.close()
+    def _present_visual(
+        self, player: Player, slide: Slide, outgoing: Slide | None
+    ) -> None:
+        image = self.images.get(slide.name) if player.state != State.ready else None
+        self.surface.image, self.surface.fit = image, slide.fit
+        self.surface.setAccessibleName(slide.alt if image is not None else '')
+        self.surface.transition = None
+        transition = player.playback.transition if player.playback is not None else None
+        progress = player.transition_progress
+        presented = []
+        if (
+            transition is not None
+            and outgoing is not None
+            and (prior := self.images.get(outgoing.name)) is not None
+            and progress is not None
+        ):
+            self.surface.transition = (prior, outgoing.fit, transition.kind, progress)
+            if progress < 1:
+                presented.append(outgoing.name)
+        if image is not None and (self.surface.transition is None or progress):
+            presented.append(slide.name)
+        self.audience.image = self.surface.image
+        self.audience.fit = self.surface.fit
+        self.audience.transition = self.surface.transition
+        self.surface.presented_items = self.audience.presented_items = tuple(presented)
+        self.surface.update()
+        self.audience.update()
 
 
 def run_window(
@@ -980,9 +967,11 @@ def run_window(
     fullscreen: bool,
     display: int | None,
     run_output: Path | None = None,
+    *,
+    worker_executable: Path | None = None,
 ) -> int:
     app = Application(['slyde'])
-    window = Window()
+    window = Window(worker_executable)
     window.run_output = run_output.absolute() if run_output is not None else None
     app.file_opened.connect(lambda path: window.load(Path(path)))
     if display is not None:

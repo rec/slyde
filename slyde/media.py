@@ -37,14 +37,17 @@ class PreparedShow:
     captions: list[Captions]
     audio: AccompanimentSource | None
     leases: ExitStack
+    directory: Path | None = None
 
     def close(self) -> None:
         self.leases.close()
 
 
-def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
+def prepare_show(
+    path: Path, cancelled: Event, *, storage: Path | None = None
+) -> PreparedShow:
     score = read_show(path)
-    captions = prepare_captions(path.parent, score)
+    captions = prepare_captions(path.parent, score, scratch=storage)
     images: dict[str, QImage] = {}
     videos: dict[str, VideoSource] = {}
     video_paths: dict[str, Path] = {}
@@ -61,7 +64,11 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
                     raise ValueError('Accompaniment encoding must be PCM WAV')
                 snapshot = leases.enter_context(
                     verified_asset_path(
-                        path.parent, asset, MAX_AUDIO_BYTES, MediaKind.audio
+                        path.parent,
+                        asset,
+                        MAX_AUDIO_BYTES,
+                        MediaKind.audio,
+                        storage=storage,
                     )
                 )
                 audio = prepare_pcm(
@@ -93,7 +100,11 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
                             )
                         video_paths[asset.name] = leases.enter_context(
                             verified_asset_path(
-                                path.parent, asset, MAX_VIDEO_BYTES, MediaKind.other
+                                path.parent,
+                                asset,
+                                MAX_VIDEO_BYTES,
+                                MediaKind.other,
+                                storage=storage,
                             )
                         )
                     assert (
@@ -111,15 +122,19 @@ def prepare_show(path: Path, cancelled: Event) -> PreparedShow:
                         f'{slide.name} (asset {asset.name}): {error}'
                     ) from error
             else:
-                image = load_slide(path.parent, asset, slide)
+                image = load_slide(path.parent, asset, slide, scratch=storage)
             if index < 2:
                 images[slide.name] = image
         return PreparedShow(score, images, videos, captions, audio, leases.pop_all())
 
 
-def load_slide(root: Path, asset: Asset, slide: Slide) -> QImage:
+def load_slide(
+    root: Path, asset: Asset, slide: Slide, *, scratch: Path | None = None
+) -> QImage:
     try:
-        with verified_asset_path(root, asset, MAX_IMAGE_BYTES, MediaKind.image) as path:
+        with verified_asset_path(
+            root, asset, MAX_IMAGE_BYTES, MediaKind.image, scratch=scratch
+        ) as path:
             image = _decode(path, asset.encoding)
     except (OSError, ValueError, AssetCacheError) as error:
         raise ValueError(f'{slide.name} (asset {asset.name}): {error}') from error

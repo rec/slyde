@@ -66,6 +66,6 @@ jobs:
       - name: Build the standalone bundle
         if: inputs.bundle
         run: uv run --no-sync python scripts/build_bundle.py
-      - name: Probe the bundled backend
+      - name: Verify the extracted standalone candidate
         if: inputs.bundle
-        run: uv run --no-sync python scripts/probe_bundle.py
+        run: uv run --no-sync python scripts/package_bundle.py

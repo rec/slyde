@@ -41,7 +41,9 @@ class Captions:
         return '', boundary
 
 
-def prepare_captions(root: Path, score: SlideshowScore) -> list[Captions]:
+def prepare_captions(
+    root: Path, score: SlideshowScore, *, scratch: Path | None = None
+) -> list[Captions]:
     assets = {a.name: a for a in score.body.assets}
     rate = score.timebase.rate
     tick_us = Fraction(rate.denominator * 1_000_000, rate.numerator)
@@ -64,7 +66,7 @@ def prepare_captions(root: Path, score: SlideshowScore) -> list[Captions]:
                 if asset.encoding.lower() not in ('vtt', 'webvtt'):
                     raise ValueError(f'{asset.name}: caption encoding must be WebVTT')
                 with verified_asset_path(
-                    root, asset, MAX_CAPTION_BYTES, MediaKind.other
+                    root, asset, MAX_CAPTION_BYTES, MediaKind.other, scratch=scratch
                 ) as path:
                     cues = _webvtt(path.read_text(encoding='utf-8-sig'), offset)
             cue_count += len(cues)

@@ -26,7 +26,9 @@ jobs:
         run: git config --global url.https://github.com/.insteadOf ssh://git@github.com/
       - name: Install Linux GUI libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+        run: >-
+          sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0
+          libxkbcommon-x11-0 libpulse0 libva-drm2 libva-x11-2
       - name: Set up the MSVC tools
         if: runner.os == 'Windows'
         shell: pwsh

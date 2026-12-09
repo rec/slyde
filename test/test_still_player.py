@@ -4,12 +4,11 @@ from pathlib import Path
 from shutil import which
 from subprocess import run
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QRectF, QSettings, Qt, QUrl
+from PySide6.QtCore import QMimeData, QPointF, QRectF, QSettings, Qt, QUrl
 from PySide6.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from ufor.slideshow import Fit
 from ufor.slideshow_playback import StillAction
@@ -162,7 +161,7 @@ def test_window_prepares_without_output_until_play(
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(show))])
         enter = QDragEnterEvent(
-            QPoint(),
+            QPointF(),
             Qt.DropAction.CopyAction,
             mime,
             Qt.MouseButton.LeftButton,
@@ -171,7 +170,7 @@ def test_window_prepares_without_output_until_play(
         QApplication.sendEvent(window, enter)
         assert enter.isAccepted()
         drop = QDropEvent(
-            QPoint(),
+            QPointF(),
             Qt.DropAction.CopyAction,
             mime,
             Qt.MouseButton.LeftButton,
@@ -181,19 +180,31 @@ def test_window_prepares_without_output_until_play(
         assert drop.isAccepted()
         deadline = monotonic() + 10
         while window.preparing and monotonic() < deadline:
-            QTest.qWait(20)
+            app.processEvents()
+            sleep(0.01)
         assert window.player is not None, window.status.text()
         assert window.settings.value('recent') == [str(show)]
         assert window.surface.image is None
+        assert window.next_surface.accessibleName() == 'Second'
         actions = {a.text(): a for a in window.menuBar().actions()[0].menu().actions()}
+        window.displays.setCurrentIndex(1)
+        actions['Fullscreen'].trigger()
+        assert window.audience.isFullScreen()
+        assert not window.isFullScreen()
+        assert window.audience.image is None
         actions['Play'].trigger()
         assert window.surface.grab().toImage().pixelColor(
             window.surface.width() // 2, window.surface.height() // 2
         ) == QColor('blue')
         actions['Next'].trigger()
         assert window.surface.accessibleName() == 'Second'
+        assert window.audience.image is window.surface.image
         actions['Blackout'].trigger()
-        assert window.surface.grab().toImage().pixelColor(0, 0) == QColor('black')
+        assert window.audience.grab().toImage().pixelColor(0, 0) == QColor('black')
+        app.screenRemoved.emit(app.screens()[0])
+        assert not window.audience.isVisible()
+        assert window.player.state == State.paused
+        assert 'Audience display disconnected' in window.status.text()
         actions['Stop'].trigger()
         assert window.player.state == State.ready
         assert window.surface.image is None

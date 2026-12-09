@@ -17,10 +17,13 @@ provides the still-image evaluator.
 Open or drop a JSON or TOML show and press **Play** when preparation completes.
 The Slideshow menu also lists recently opened shows. Use
 Left/Right or Page Up/Page Down to navigate, H to toggle Hold, Space to
-pause/resume, B to toggle blackout, F for fullscreen, and Escape to leave
-fullscreen. Stop returns to Ready. Play starts a new run after completion.
+pause/resume, B to toggle blackout, F to open or hide the fullscreen audience
+window, and Escape to hide it. Select the audience display in the toolbar.
+The operator window keeps its controls and current/next previews. Losing an
+active audience display pauses playback and hides the audience window.
 `play --fullscreen` opens fullscreen when ready. `--display` selects a
-zero-based screen index.
+zero-based screen index. Stop returns to Ready. Play starts a new run after
+completion.
 
 Each referenced PNG or JPEG must have a relative location, byte length, and
 SHA-256. Preparation verifies and decodes each used image. It keeps two images
@@ -32,7 +35,7 @@ The presentation background is black. [Qt image decoder](https://doc.qt.io/qtfor
 
 This is the initial still-image player. It accepts cuts and automatic or
 manual advance. Video, timed transitions, named-cue advance, audio, captions,
-separate displays for audience and operator, and run export are future work.
+and run export are future work.
 The worker cancels between images. An in-progress filesystem or native
 decoder operation must return before process shutdown can finish. Packaging and
 decoder shutdown qualification across macOS, Windows, and Linux are pending.

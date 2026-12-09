@@ -24,10 +24,13 @@ from PySide6.QtGui import (
     QKeySequence,
     QPainter,
     QPaintEvent,
+    QScreen,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
@@ -77,6 +80,12 @@ class Window(QMainWindow):
         self.path: Path | None = None
         self.images: dict[str, QImage] = {}
         self.surface = Surface()
+        self.surface.setAccessibleName('Current slide preview')
+        self.next_surface = Surface()
+        self.next_surface.setAccessibleName('Next slide preview')
+        self.audience = Surface()
+        self.audience.setWindowTitle('slyde presentation')
+        self.output_screen: QScreen | None = None
         self.status = QLabel('Open a slideshow to begin.')
         self.description = QLabel()
         for label in (self.status, self.description):
@@ -85,7 +94,10 @@ class Window(QMainWindow):
         center = QWidget()
         layout = QVBoxLayout(center)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.surface, 1)
+        previews = QHBoxLayout()
+        previews.addWidget(self.surface, 3)
+        previews.addWidget(self.next_surface, 1)
+        layout.addLayout(previews, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.description)
         self.setCentralWidget(center)
@@ -111,6 +123,16 @@ class Window(QMainWindow):
         tools = QToolBar('Slideshow')
         tools.setMovable(False)
         self.addToolBar(tools)
+        self.displays = QComboBox()
+        self.displays.setAccessibleName('Audience display')
+        self.displays.setToolTip('Audience display')
+        self._refresh_displays()
+        self.displays.activated.connect(self._select_display)
+        tools.addWidget(self.displays)
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.screenAdded.connect(lambda screen: self._refresh_displays())
+            app.screenRemoved.connect(self._display_removed)
         menu = self.menuBar().addMenu('Slideshow')
         self.recent_menu = QMenu('Open Recent', self)
         self.recent_menu.aboutToShow.connect(self._refresh_recent)
@@ -124,7 +146,7 @@ class Window(QMainWindow):
             ('Pause / Resume', ['Space'], self._pause),
             ('Blackout', ['B'], self._blackout),
             ('Fullscreen', ['F'], self._fullscreen),
-            ('Leave fullscreen', ['Esc'], self.showNormal),
+            ('Leave fullscreen', ['Esc'], self.audience.hide),
             ('Stop', [], self._stop),
             ('Quit', [], self.close),
         ]
@@ -138,6 +160,17 @@ class Window(QMainWindow):
             action.setAutoRepeat(False)
             action.triggered.connect(callback)
             menu.addAction(action)
+            if name in (
+                'Back',
+                'Next',
+                'Hold',
+                'Pause / Resume',
+                'Blackout',
+                'Fullscreen',
+                'Leave fullscreen',
+                'Quit',
+            ):
+                self.audience.addAction(action)
             if name == 'Open…':
                 menu.addMenu(self.recent_menu)
             if name not in ('Leave fullscreen', 'Quit'):
@@ -174,6 +207,10 @@ class Window(QMainWindow):
         self.surface.image = None
         self.surface.setAccessibleName('')
         self.surface.update()
+        self.next_surface.image = None
+        self.next_surface.update()
+        self.audience.image = None
+        self.audience.update()
         self.description.clear()
         self.status.setText(f'Preparing {path.name}…')
         self.preparing = True
@@ -182,6 +219,7 @@ class Window(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.closing = True
+        self.audience.close()
         if self.player is not None:
             self.player.state = State.closing
         self.timer.stop()
@@ -256,7 +294,7 @@ class Window(QMainWindow):
                 self.status.setText(f'{score.title} · Ready')
                 self._refresh()
                 if self.initial_fullscreen:
-                    self.showFullScreen()
+                    self._fullscreen()
                     self.initial_fullscreen = False
         elif self.loading is not None:
             self.loading = None
@@ -296,14 +334,54 @@ class Window(QMainWindow):
 
     def _blackout(self) -> None:
         self.surface.blackout = not self.surface.blackout
+        self.audience.blackout = self.surface.blackout
         self.surface.update()
+        self.audience.update()
         self._refresh()
 
     def _fullscreen(self) -> None:
-        if self.isFullScreen():
-            self.showNormal()
-        else:
-            self.showFullScreen()
+        if self.audience.isVisible():
+            self.audience.hide()
+            return
+        screen = self.displays.currentData()
+        if not isinstance(screen, QScreen):
+            self.status.setText('Select an audience display.')
+            return
+        self.output_screen = screen
+        self.audience.winId()
+        if (handle := self.audience.windowHandle()) is not None:
+            handle.setScreen(screen)
+        self.audience.setGeometry(screen.geometry())
+        self.audience.showFullScreen()
+
+    def _refresh_displays(self, *, removed: QScreen | None = None) -> None:
+        selected = self.displays.currentData()
+        self.displays.clear()
+        self.displays.addItem('Select display')
+        for screen in QApplication.screens():
+            if screen != removed:
+                self.displays.addItem(screen.name() or 'Display', screen)
+        self.displays.setCurrentIndex(max(0, self.displays.findData(selected)))
+
+    def _select_display(self, index: int) -> None:
+        if self.audience.isVisible():
+            self.audience.hide()
+            self._fullscreen()
+
+    def _display_removed(self, screen: QScreen) -> None:
+        if screen == self.output_screen:
+            presented = self.audience.isVisible()
+            self.audience.hide()
+            self.output_screen = None
+            if (
+                presented
+                and self.player is not None
+                and self.player.state == State.playing
+            ):
+                self._pause()
+            if presented:
+                self.status.setText('Audience display disconnected. Select a display.')
+        self._refresh_displays(removed=screen)
 
     def _failure(self, error: Exception) -> None:
         if self.preparing:
@@ -327,6 +405,8 @@ class Window(QMainWindow):
         if current is None:
             self.status.setText(f'{player.score.title} · Finished')
             self.description.clear()
+            self.next_surface.image = None
+            self.next_surface.update()
             return
         items = player.score.body.items
         index = next(i for i, s in enumerate(items) if s.name == current)
@@ -336,6 +416,12 @@ class Window(QMainWindow):
             n: image for n, image in self.images.items() if n in (current, following)
         }
         image = self.images.get(current)
+        upcoming = items[index + 1] if following is not None else None
+        self.next_surface.image = self.images.get(upcoming.name) if upcoming else None
+        if upcoming is not None:
+            self.next_surface.fit = upcoming.fit
+        self.next_surface.setAccessibleName(upcoming.alt if upcoming else '')
+        self.next_surface.update()
         if image is not None and player.state != State.ready:
             self.surface.image, self.surface.fit = image, slide.fit
             self.surface.setAccessibleName(slide.alt)
@@ -344,6 +430,9 @@ class Window(QMainWindow):
             self.surface.image = None
             self.surface.setAccessibleName('')
             self.surface.update()
+        self.audience.image = self.surface.image
+        self.audience.fit = self.surface.fit
+        self.audience.update()
         missing = next(
             (s for s in items[index : index + 2] if s.name not in self.images), None
         )
@@ -377,7 +466,11 @@ def run_window(path: Path | None, fullscreen: bool, display: int | None) -> int:
             raise ValueError(
                 f'Unknown display index {display}; {len(screens)} available'
             )
-        window.move(screens[display].availableGeometry().topLeft())
+        window.displays.setCurrentIndex(display + 1)
+    if fullscreen and window.displays.currentIndex() == 0:
+        window.displays.setCurrentIndex(
+            max(0, window.displays.findData(window.screen()))
+        )
     window.initial_fullscreen = fullscreen
     window.show()
     if path is not None:

@@ -291,8 +291,8 @@ wheels = [
 
 [[package]]
 name = "reccy"
-version = "0.2.1"
-source = { git = "https://github.com/rec/reccy.git?branch=main#56b5cf8ad4922d197fe160e9ee9522126c72a8e5" }
+version = "0.2.2"
+source = { git = "https://github.com/rec/reccy.git?branch=main#4e5bf7117c5014c84d0f594bec2e97dbd3cd534d" }
 dependencies = [
     { name = "pint" },
     { name = "pydantic" },
@@ -366,9 +366,9 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.13" },
     { name = "pyside6-addons", specifier = "==6.12.1" },
     { name = "pyside6-essentials" },
-    { name = "reccy", git = "https://github.com/rec/reccy.git?rev=56b5cf8ad4922d197fe160e9ee9522126c72a8e5" },
+    { name = "reccy", git = "https://github.com/rec/reccy.git?rev=4e5bf7117c5014c84d0f594bec2e97dbd3cd534d" },
     { name = "tyro" },
-    { name = "ufor", git = "ssh://git@github.com/rec/ufor.git?rev=4e8b262919d9332b90e877245c2304c6869bf883" },
+    { name = "ufor", git = "ssh://git@github.com/rec/ufor.git?rev=ca48585346779ab33a3548a8ba04db6f16745a4f" },
 ]
 
 [package.metadata.requires-dev]
@@ -465,8 +465,8 @@ wheels = [
 
 [[package]]
 name = "ufor"
-version = "0.3.0"
-source = { git = "ssh://git@github.com/rec/ufor.git?rev=4e8b262919d9332b90e877245c2304c6869bf883#4e8b262919d9332b90e877245c2304c6869bf883" }
+version = "0.3.1"
+source = { git = "ssh://git@github.com/rec/ufor.git?rev=ca48585346779ab33a3548a8ba04db6f16745a4f#ca48585346779ab33a3548a8ba04db6f16745a4f" }
 dependencies = [
     { name = "pydantic" },
     { name = "reccy" },

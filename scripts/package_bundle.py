@@ -35,7 +35,6 @@ def copy_notices(staging: Path) -> None:
         'pydantic',
         'pydantic-core',
         'reccy',
-        'strenum',
         'tomlkit',
         'typeguard',
         'typing-extensions',

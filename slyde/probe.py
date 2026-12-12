@@ -16,6 +16,7 @@ from PySide6.QtMultimedia import (
     QVideoFrame,
     QVideoSink,
 )
+from reccy.checks import Outcome, Report, Result
 
 from .audio import AudioOutput, inspect_pcm, prepare_pcm
 from .player import AudioPosition
@@ -110,10 +111,7 @@ def check_backend(still: Path, video: Path, audio: Path) -> str:
             lambda: len(frames) == 2 and audio_frames >= 48_000,
             'two independent video streams and one second of 48 kHz audio',
         )
-        if not (
-            600_000 <= frames['first'] < 800_000
-            and 1_200_000 <= frames['second'] < 1_400_000
-        ):
+        if not seek_report(frames).ok:
             raise ValueError(f'Video seek landed outside the probe tolerance: {frames}')
         return (
             f'{image.width()}×{image.height()} image, video frames at '
@@ -124,6 +122,25 @@ def check_backend(still: Path, video: Path, audio: Path) -> str:
         for player, _ in sources:
             player.stop()
             player.setSource(QUrl())
+
+
+def seek_report(frames: dict[str, int]) -> Report:
+    """Evaluate the two independent seeks from one decoder probe."""
+    targets = {'first': 600_000, 'second': 1_200_000}
+    return Report(
+        required=list(targets),
+        results=[
+            Result(
+                key=k,
+                outcome=Outcome.passed
+                if t <= frames[k] < t + 200_000
+                else Outcome.failed,
+                detail=f'{k} frame at {frames[k]} µs, target {t} µs',
+            )
+            for k, t in targets.items()
+            if k in frames
+        ],
+    )
 
 
 def check_audio_output(path: Path) -> str:

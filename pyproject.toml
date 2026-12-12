@@ -9,9 +9,9 @@ dependencies = [
     "pydantic>=2.13",
     "pyside6-addons==6.12.1",
     "pyside6-essentials",
-    "reccy>=0.2.2",
+    "reccy>=0.3.0",
     "tyro",
-    "ufor>=0.3.1",
+    "ufor>=0.4.0",
 ]
 
 [project.scripts]
@@ -23,14 +23,14 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 bundle = [
-    "nuitka==4.1.1",
+    "nuitka==4.4.1",
     "patchelf>=0.19.3.0 ; sys_platform == 'linux'",
 ]
 dev = ["pytest", "ruff", "ty"]
 
 [tool.uv.sources]
-reccy = { git = "https://github.com/rec/reccy.git", rev = "4e5bf7117c5014c84d0f594bec2e97dbd3cd534d" }
-ufor = { git = "ssh://git@github.com/rec/ufor.git", rev = "ca48585346779ab33a3548a8ba04db6f16745a4f" }
+reccy = { git = "https://github.com/rec/reccy.git",  tag = "v0.3.0"}
+ufor = { git = "ssh://git@github.com/rec/ufor.git",  tag = "v0.4.0"}
 
 [tool.pyside6.deploy]
 title = "slyde"

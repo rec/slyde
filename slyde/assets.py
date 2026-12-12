@@ -23,6 +23,11 @@ MAX_SCORE_BYTES = 16 * 1024 * 1024
 
 
 def read_show(path: Path) -> SlideshowScore:
+    return read_show_source(path)[0]
+
+
+def read_show_source(path: Path) -> tuple[SlideshowScore, bytes]:
+    """Return the exact bytes parsed as the score."""
     with path.open('rb') as stream:
         data = stream.read(MAX_SCORE_BYTES + 1)
     if len(data) > MAX_SCORE_BYTES:
@@ -34,7 +39,7 @@ def read_show(path: Path) -> SlideshowScore:
     if not isinstance(score, SlideshowScore):
         raise ValueError('Expected a uFor slideshow score')
     evaluate_slideshow(score.body, [], 0)
-    return score
+    return score, data
 
 
 @contextmanager

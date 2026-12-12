@@ -81,6 +81,14 @@ audio positions are included when available on a painted observation.
 when the run ends. The report is published atomically beside its destination
 and cannot replace the source score. If saving fails, the report remains in
 memory for a retry. The report counts observations omitted after its limit.
+
+Save each finished run under its own name. Saving `evening.json` also
+writes `evening.json.contribution.json` for `baccy archive create`.
+The contribution pairs elapsed tick zero with the system clock and keeps
+playback positions separate. Save the report beside or above the source
+score so baccy can follow its relative assets. A score outside that tree
+is listed as external. The report's model digest describes the parsed
+score. The contribution measures the exact saved files.
 Exact replay of what reached a physical display or speaker is a later feature.
 
 ## Checks

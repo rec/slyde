@@ -7,6 +7,7 @@ from pathlib import Path
 from time import monotonic_ns
 
 from reccy.runtime.files import atomic_output
+from ufor.observations import PlaybackObservation
 from ufor.slideshow import SlideshowRun, SlideshowScore
 
 MAX_OBSERVATIONS = 100_000
@@ -41,15 +42,13 @@ class RunReport:
             * rate.numerator
             // (rate.denominator * 1_000_000_000)
         )
-        self.events.append(
-            {
-                'tick': tick,
-                'ordinal': len(self.events),
-                'playback_tick': playback_tick,
-                'action': action,
-                **facts,
-            }
+        event = PlaybackObservation(
+            tick=tick,
+            ordinal=len(self.events),
+            playback_tick=playback_tick,
+            action=action,
         )
+        self.events.append(event.model_dump() | facts)
 
     def finish(
         self, reason: str, playback_tick: int, logical: SlideshowRun | None

@@ -3,7 +3,7 @@ revision = 3
 requires-python = ">=3.13"
 
 [options]
-exclude-newer = "2026-12-02T14:29:45.759009Z"
+exclude-newer = "2026-12-05T17:24:09.762373Z"
 exclude-newer-span = "P1W"
 
 [[package]]
@@ -369,7 +369,7 @@ requires-dist = [
     { name = "pyside6-essentials" },
     { name = "reccy", specifier = ">=0.2.0" },
     { name = "tyro" },
-    { name = "ufor", git = "ssh://git@github.com/rec/ufor.git?rev=f4eda4c2d8d0a558d1da5911f917351122b55e76" },
+    { name = "ufor", git = "ssh://git@github.com/rec/ufor.git?rev=4e8b262919d9332b90e877245c2304c6869bf883" },
 ]
 
 [package.metadata.requires-dev]
@@ -475,8 +475,8 @@ wheels = [
 
 [[package]]
 name = "ufor"
-version = "0.2.1"
-source = { git = "ssh://git@github.com/rec/ufor.git?rev=f4eda4c2d8d0a558d1da5911f917351122b55e76#f4eda4c2d8d0a558d1da5911f917351122b55e76" }
+version = "0.3.0"
+source = { git = "ssh://git@github.com/rec/ufor.git?rev=4e8b262919d9332b90e877245c2304c6869bf883#4e8b262919d9332b90e877245c2304c6869bf883" }
 dependencies = [
     { name = "pydantic" },
     { name = "reccy" },

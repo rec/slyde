@@ -1,9 +1,9 @@
+import os
 from json import loads
 from pathlib import Path
 
 import pytest
 
-from slyde import run_report
 from slyde.assets import read_show
 from slyde.run_report import RunReport
 
@@ -48,7 +48,7 @@ def test_failed_atomic_publication_keeps_target_and_run(
         raise OSError('Disk full')
 
     with monkeypatch.context() as patch:
-        patch.setattr(run_report, 'fsync', no_space)
+        patch.setattr(os, 'fsync', no_space)
         with pytest.raises(OSError, match='Disk full'):
             report.save(target)
     assert target.read_text() == 'previous report'

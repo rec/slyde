@@ -3,11 +3,10 @@
 from collections.abc import Callable
 from hashlib import sha256
 from json import dump
-from os import fsync
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from time import monotonic_ns
 
+from reccy.runtime.files import atomic_output
 from ufor.slideshow import SlideshowRun, SlideshowScore
 
 MAX_OBSERVATIONS = 100_000
@@ -77,21 +76,7 @@ class RunReport:
             ),
             'observations': self.events,
         }
-        temporary = None
-        try:
-            with NamedTemporaryFile(
-                'w',
-                dir=target.parent,
-                prefix='.slyde-run-',
-                encoding='utf-8',
-                delete=False,
-            ) as file:
-                temporary = Path(file.name)
+        with atomic_output(target, sync=True) as temporary:
+            with temporary.open('w', encoding='utf-8') as file:
                 dump(document, file, ensure_ascii=False, indent=2)
                 file.write('\n')
-                file.flush()
-                fsync(file.fileno())
-            temporary.replace(target)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)

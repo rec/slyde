@@ -46,7 +46,7 @@ def main(worker_executable: Path | None = None) -> int:
     try:
         if len(sys.argv) == 1:
             return run_window(None, False, None, worker_executable=worker_executable)
-        command = tyro.cli(Play | Check | Probe)
+        command = tyro.cli(Play | Check | Probe, prog='slyde')
         if isinstance(command, Play):
             return run_window(
                 command.score,

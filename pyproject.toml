@@ -26,7 +26,12 @@ bundle = [
     "nuitka==4.4.1",
     "patchelf>=0.19.3.0 ; sys_platform == 'linux'",
 ]
-dev = ["pytest", "ruff", "ty"]
+dev = [
+    "pytest",
+    "pytest-xdist>=3.8.0",
+    "ruff",
+    "ty",
+]
 
 [tool.uv.sources]
 reccy = { git = "https://github.com/rec/reccy.git",  tag = "v0.3.0"}
